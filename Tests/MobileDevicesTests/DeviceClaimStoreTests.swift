@@ -108,14 +108,14 @@ struct DeviceClaimStoreTests {
         try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
         let json = """
             {
-              "appID" : "com.jot",
+              "appID" : "com.example.app",
               "bootedByLease" : true,
               "createdAt" : "2099-01-01T00:00:00.123Z",
               "deviceID" : "A1B2",
               "expiresAt" : "2099-01-01T01:00:00Z",
               "holderPID" : 4242,
               "id" : "lease-abcd1234",
-              "owner" : "shipit pid 1",
+              "owner" : "test-runner",
               "platform" : "ios",
               "port" : 22087
             }
@@ -131,14 +131,14 @@ struct DeviceClaimStoreTests {
             encoded
                 == """
                 {
-                  "appID" : "com.jot",
+                  "appID" : "com.example.app",
                   "bootedByLease" : true,
                   "createdAt" : "2099-01-01T00:00:00.123Z",
                   "deviceID" : "A1B2",
                   "expiresAt" : "2099-01-01T01:00:00.000Z",
                   "holderPID" : 4242,
                   "id" : "lease-abcd1234",
-                  "owner" : "shipit pid 1",
+                  "owner" : "test-runner",
                   "platform" : "ios",
                   "port" : 22087
                 }
