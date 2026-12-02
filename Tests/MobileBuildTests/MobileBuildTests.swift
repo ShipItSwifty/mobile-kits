@@ -90,6 +90,30 @@ struct XcodeBuilderTestProductsTests {
         #expect(outcome.artifacts == [BuildArtifact(kind: .xctestproducts, path: products)])
     }
 
+    @Test("Product discovery can be skipped or fed settings the caller already read")
+    func productDiscoveryModes() async throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let app = scratch.url.appendingPathComponent("App.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let calls = Mutex(0)
+        let executor = MockExecutor { _, _ in
+            calls.withLock { $0 += 1 }
+            return ShellOutput(stdout: "** BUILD SUCCEEDED **\n", stderr: "", exitCode: 0)
+        }
+        let builder = XcodeBuilder(shell: ShellContext(executor: executor))
+        let skipped = try await builder.build(XcodeBuildRequest(scheme: "App"), productDiscovery: .skip)
+        #expect(calls.withLock { $0 } == 1, "Only the build ran")
+        #expect(skipped.artifacts.isEmpty)
+
+        let known = XcodeTargetSettings(
+            target: "App", action: "build",
+            settings: ["WRAPPER_EXTENSION": "app", "TARGET_BUILD_DIR": scratch.url.path, "FULL_PRODUCT_NAME": "App.app"])
+        let reused = try await builder.build(XcodeBuildRequest(scheme: "App"), productDiscovery: .settings([known]))
+        #expect(calls.withLock { $0 } == 2, "Known settings add no -showBuildSettings run")
+        #expect(reused.artifacts == [BuildArtifact(kind: .app, path: app.path)])
+    }
+
     @Test("export passes additional options such as -allowProvisioningUpdates")
     func exportAdditionalOptions() async throws {
         let seen = Mutex([String]())
@@ -103,6 +127,19 @@ struct XcodeBuilderTestProductsTests {
                 additionalOptions: [.allowProvisioningUpdates])
         #expect(seen.withLock { $0 }.contains("-allowProvisioningUpdates"))
         #expect(seen.withLock { $0 }.contains("-exportArchive"))
+    }
+}
+
+@Suite("XcodeDestination")
+struct XcodeDestinationTests {
+    @Test("Simulator destinations name their platform and default to iOS")
+    func simulatorPlatforms() {
+        #expect(XcodeDestination.simulator(udid: "U").specifier == "platform=iOS Simulator,id=U")
+        #expect(XcodeDestination.simulator(udid: "U", platform: .tvOS).specifier == "platform=tvOS Simulator,id=U")
+        #expect(XcodeDestination.simulator(udid: "U", platform: .watchOS).specifier == "platform=watchOS Simulator,id=U")
+        #expect(XcodeDestination.simulator(udid: "U", platform: .visionOS).specifier == "platform=visionOS Simulator,id=U")
+        #expect(XcodeDestination.anySimulator(.visionOS).specifier == "generic/platform=visionOS Simulator")
+        #expect(XcodeDestination.anyIOSSimulator.specifier == XcodeDestination.anySimulator(.iOS).specifier)
     }
 }
 
@@ -143,6 +180,45 @@ struct GradleBuilderTests {
         #expect(outcome.resultLine == "BUILD SUCCESSFUL in 3s")
         #expect(outcome.warnings == 1)
     }
+
+    @Test("A builder timeout reaches the command and an exceeded one is a timedOut error")
+    func buildTimeout() async throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let applied = Mutex<Duration?>(nil)
+        let executor = MockExecutor { command, _ in
+            applied.withLock { $0 = command.timeoutOverride }
+            return ShellOutput(stdout: "BUILD SUCCESSFUL in 3s\n", exitCode: 0)
+        }
+        _ = try await GradleBuilder(shell: ShellContext(executor: executor), timeout: .seconds(45))
+            .assemble(module: "app", in: GradleProject(directory: scratch.url.path))
+        #expect(applied.withLock { $0 } == .seconds(45))
+
+        let hung = MockExecutor { command, _ in
+            throw ShellError.timeout(
+                command: CommandSnapshot(command), duration: .seconds(45), partialOutput: ShellOutput(stdout: "", exitCode: 0))
+        }
+        do {
+            _ = try await GradleBuilder(shell: ShellContext(executor: hung), timeout: .seconds(45))
+                .assemble(module: "app", in: GradleProject(directory: scratch.url.path))
+            Issue.record("A hung build must not look like a finished one")
+        } catch MobileKitError.timedOut(_, let seconds) {
+            #expect(seconds == 45)
+        }
+    }
+
+    @Test("Warnings written to stderr are counted with those on stdout")
+    func warningsFromStderr() async throws {
+        let executor = MockExecutor { _, _ in
+            ShellOutput(
+                stdout: "warning: deprecated\nBUILD SUCCESSFUL in 3s\n", stderr: "w: A.kt:1 unused\nw: B.kt:2 unused\n", exitCode: 0)
+        }
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let outcome = try await GradleBuilder(shell: ShellContext(executor: executor))
+            .assemble(module: "app", in: GradleProject(directory: scratch.url.path))
+        #expect(outcome.warnings == 3)
+    }
 }
 
 @Suite("Framework builders")
@@ -174,6 +250,39 @@ struct FrameworkBuilderTests {
         #expect(stream.tests.first?.junitFiles == ["/out/test.xml"])
         #expect(stream.tests.first?.attempt == 2)
         #expect(stream.tests.first?.durationMillis == 1500)
+    }
+
+    @Test("Summarizing the streams separately matches summarizing them joined")
+    func separateStreamSummaries() {
+        let stdout = "a.swift:1:2: warning: w\nBUILD SUCCESSFUL in 9s\n12 actionable tasks: 3 executed\n"
+        let stderr = "w: A.kt:1 unused\n** BUILD FAILED **\nb.swift:3:4: error: e\nhttps://gradle.com/s/abc\n"
+        #expect(
+            GradleLogSummary.parse(stdout: stdout, stderr: stderr) == GradleLogSummary.parse(stdout + "\n" + stderr))
+        #expect(
+            XcodeBuildLogSummary.parse(stdout: stdout, stderr: stderr) == XcodeBuildLogSummary.parse(stdout + "\n" + stderr))
+        #expect(XcodeBuildLogSummary.parse(stdout: "", stderr: stderr).resultLine == "** BUILD FAILED **")
+    }
+
+    @Test("A logged BuildOutput writes the full log to files and keeps a bounded tail")
+    func loggedOutput() throws {
+        let both = BuildOutput.logged(stdoutPath: "/tmp/build.log", tailBytes: 1024, echo: true)
+        guard case .log(let outPath, let outAppend, let outTail, let outTee) = both.stdout,
+            case .log(let errPath, let errAppend, let errTail, let errTee) = both.stderr
+        else {
+            Issue.record("Expected log destinations")
+            return
+        }
+        #expect(outPath == "/tmp/build.log" && errPath == "/tmp/build.log")
+        #expect(!outAppend && errAppend, "One shared file: the second stream appends")
+        #expect(outTail == 1024 && errTail == 1024)
+        #expect(outTee == .stderr && errTee == .stderr)
+
+        let split = BuildOutput.logged(stdoutPath: "/tmp/out.log", stderrPath: "/tmp/err.log")
+        guard case .log(_, _, _, let quiet) = split.stdout, case .log(let separate, let append, _, _) = split.stderr else {
+            Issue.record("Expected log destinations")
+            return
+        }
+        #expect(quiet == nil && separate == "/tmp/err.log" && !append)
     }
 
     @Test("Log summaries")

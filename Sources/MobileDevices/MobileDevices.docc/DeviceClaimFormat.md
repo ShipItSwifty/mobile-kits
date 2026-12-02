@@ -28,9 +28,9 @@ directory is created with owner-only permissions; claim files use mode `0600`.
 
 ## Lock files
 
-The lock for a device is `<sanitized-device-id>.json.session-lock` beside its claim. It is
-kernel-locked for the session and is intentionally not unlinked: removing a lock file while another
-process may have it open could allow two processes to lock different inodes for the same device.
+The session lock is `<sanitized-device-id>.json.session-lock`. The store uses a separate
+`<sanitized-device-id>.json.mutation-lock` to serialize publication, renewal, and removal. Both
+files sit beside the claim and stay in place so cooperating processes lock the same inodes.
 Temporary claim files use `.<claim-id>.<uuid>.tmp` and are removed after publication.
 
 ## Topics

@@ -11,8 +11,9 @@ defer { claims.release(claim) }
 
 Use the same directory in every cooperating process. `sharedDirectory()` honors
 `AMOO_LEASE_DIR`; otherwise it returns `~/.amoo/leases`. Claims expire after the configured TTL.
-Call ``DeviceClaimStore/renew(_:now:)`` for long-running work. A reader never removes an expired
-claim; acquisition or an explicit reap performs cleanup while holding the device lock.
+Call ``DeviceClaimStore/renew(_:now:)`` during long-running work, including while holding the
+session lock. Acquisition and explicit reaping check for expired claims under the session lock.
+Reading a claim has no side effects.
 
 The claim is cooperative: callers must check access before operating on a device and release or
 renew the claim as appropriate. For the shared JSON and lock-file contract, see

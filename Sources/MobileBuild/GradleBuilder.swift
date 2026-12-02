@@ -37,11 +37,15 @@ public struct GradleProject: Sendable, Equatable {
 public struct GradleBuilder: Sendable {
     private let shell: ShellContext
     private let output: BuildOutput
+    private let timeout: Duration?
     private let logger = Logger.forType(GradleBuilder.self)
 
-    public init(shell: ShellContext = .init(), output: BuildOutput = .init()) {
+    /// - Parameter timeout: Limit for each build command; exceeding it throws
+    ///   ``MobileKitError/timedOut(operation:seconds:)``. `nil` waits indefinitely.
+    public init(shell: ShellContext = .init(), output: BuildOutput = .init(), timeout: Duration? = nil) {
         self.shell = shell
         self.output = output
+        self.timeout = timeout
     }
 
     /// The `gradle` invocation for `project`, before tasks are added.
@@ -73,13 +77,15 @@ public struct GradleBuilder: Sendable {
         logger.info("Gradle build", metadata: ["tasks": "\(tasks.map(\.name))", "project": "\(project.directory)"])
         let started = Date()
         let family = command(for: project).tasks((clean ? [.clean] : []) + tasks)
-        let (log, duration) = try await runBuild(family, backend: .gradle) { GradleLogSummary.parse($0).resultLine }
+        let (log, duration) = try await runBuild(family, backend: .gradle, timeout: timeout) {
+            GradleLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
+        }
         let directory = URL(
             fileURLWithPath: project.directory,
             relativeTo: URL(fileURLWithPath: shell.workingDirectory ?? FileManager.default.currentDirectoryPath, isDirectory: true)
         ).standardizedFileURL.path
         let artifacts = Self.outputs(projectDirectory: directory, modules: modules, modifiedSince: started, tasks: tasks)
-        let summary = GradleLogSummary.parse(log.stdout + "\n" + log.stderr)
+        let summary = GradleLogSummary.parse(stdout: log.stdout, stderr: log.stderr)
         logger.info("Gradle build finished", metadata: ["result": "\(summary.resultLine ?? "")", "artifacts": "\(artifacts.count)"])
         return BuildOutcome(
             backend: .gradle, artifacts: artifacts, warnings: summary.warningCount, resultLine: summary.resultLine,
@@ -131,18 +137,20 @@ public struct GradleBuilder: Sendable {
             : modules.map { root.appendingPathComponent($0.replacingOccurrences(of: ":", with: "/")) }
         var artifacts: [BuildArtifact] = []
         for module in moduleDirectories {
+            let selection = GradleOutputSelection(tasks: tasks, module: module.path, root: root.path)
             let outputs = module.appendingPathComponent("build/outputs")
             guard let files = fileManager.enumerator(at: outputs, includingPropertiesForKeys: [.contentModificationDateKey]) else {
                 continue
             }
             for case let file as URL in files {
                 let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                let selection = GradleOutputSelection(tasks: tasks, module: module.path, root: root.path)
                 let fresh = (modified ?? .distantFuture) >= date.addingTimeInterval(-1)
-                guard selection.includes(file, fresh: fresh) else { continue }
-                if file.lastPathComponent == "output-metadata.json" {
+                let isMetadata = file.lastPathComponent == "output-metadata.json"
+                let metadata = isMetadata ? readMetadata(file) : nil
+                guard selection.includes(file, fresh: fresh, metadata: metadata) else { continue }
+                if isMetadata {
                     let isTest = file.path.contains("/androidTest/")
-                    for apk in apkPaths(fromMetadata: file) {
+                    for apk in apkPaths(in: metadata, next: file) {
                         artifacts.append(BuildArtifact(kind: isTest ? .testAPK : .apk, path: apk))
                     }
                 } else if file.pathExtension == "aab" {
@@ -155,12 +163,20 @@ public struct GradleBuilder: Sendable {
 
     /// `elements[].outputFile`, resolved next to the metadata file.
     static func apkPaths(fromMetadata url: URL) -> [String] {
-        guard let data = try? Data(contentsOf: url),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let elements = object["elements"] as? [[String: Any]]
-        else { return [] }
+        apkPaths(in: readMetadata(url), next: url)
+    }
+
+    /// `elements[].outputFile` from already-parsed metadata, resolved next to `url`.
+    static func apkPaths(in metadata: [String: Any]?, next url: URL) -> [String] {
+        guard let elements = metadata?["elements"] as? [[String: Any]] else { return [] }
         return elements.compactMap { $0["outputFile"] as? String }.map {
             url.deletingLastPathComponent().appendingPathComponent($0).path
         }
+    }
+
+    /// The parsed JSON object at `url`, or `nil` when it is missing or not an object.
+    static func readMetadata(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 }

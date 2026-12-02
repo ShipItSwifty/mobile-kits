@@ -3,6 +3,7 @@ import GradleKit
 import MobileBuild
 import MobileCore
 import SwiftyShell
+import Synchronization
 import TestCommons
 import Testing
 
@@ -38,6 +39,67 @@ struct TestRunnerTests {
             #expect(pairs.contains { $0 == "-testProductsPath" && $1 == "/tmp/App.xctestproducts" })
             #expect(failure.command.contains("test-without-building"))
             #expect(failure.command.contains("Unit"))
+        }
+    }
+
+    @Test("test-without-building passes every destination and the typed parallel-testing options")
+    func xcodeMultipleDestinationsAndParallel() async throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let seen = Mutex<[String]>([])
+        let executor = MockExecutor { command, _ in
+            seen.withLock { $0 = command.arguments }
+            return ShellOutput(stdout: "", stderr: "", exitCode: 65)
+        }
+        let runner = XcodeTestRunner(shell: ShellContext(executor: executor))
+        do {
+            _ = try await runner.testWithoutBuilding(
+                xctestrun: "/tmp/App.xctestrun", destinations: [.simulator(udid: "ONE"), .simulator(udid: "TWO")],
+                parallel: XcodeParallelTesting(enabled: true, workerCount: 3, maximumWorkers: 5),
+                resultBundlePath: scratch.url.appendingPathComponent("r.xcresult").path)
+            Issue.record("A run with no result bundle is a failure")
+        } catch is TestExecutionFailure {}
+        let arguments = seen.withLock { $0 }
+        let pairs = Array(zip(arguments, arguments.dropFirst()))
+        let destinations = pairs.filter { $0.0 == "-destination" }.map(\.1)
+        #expect(destinations == ["platform=iOS Simulator,id=ONE", "platform=iOS Simulator,id=TWO"])
+        #expect(pairs.contains { $0 == "-parallel-testing-enabled" && $1 == "YES" })
+        #expect(pairs.contains { $0 == "-parallel-testing-worker-count" && $1 == "3" })
+        #expect(pairs.contains { $0 == "-maximum-parallel-testing-workers" && $1 == "5" })
+    }
+
+    @Test("test-without-building refuses an empty destination list")
+    func xcodeNoDestinations() async throws {
+        let runner = XcodeTestRunner(shell: ShellContext(executor: MockExecutor { _, _ in ShellOutput(stdout: "", exitCode: 0) }))
+        await #expect(throws: MobileKitError.self) {
+            _ = try await runner.testWithoutBuilding(
+                xctestrun: "/tmp/App.xctestrun", destinations: [], resultBundlePath: "/tmp/never.xcresult")
+        }
+    }
+
+    @Test("A runner timeout reaches the command and an exceeded one is a timedOut error")
+    func runnerTimeouts() async throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let applied = Mutex<Duration?>(nil)
+        let executor = MockExecutor { command, _ in
+            applied.withLock { $0 = command.timeoutOverride }
+            return ShellOutput(stdout: "BUILD FAILED\n", exitCode: 1)
+        }
+        let runner = GradleTestRunner(shell: ShellContext(executor: executor), timeout: .seconds(90))
+        _ = try? await runner.run(task: GradleTask.custom(":app:test"), in: GradleProject(directory: scratch.url.path))
+        #expect(applied.withLock { $0 } == .seconds(90))
+
+        let hung = MockExecutor { command, _ in
+            throw ShellError.timeout(
+                command: CommandSnapshot(command), duration: .seconds(90), partialOutput: ShellOutput(stdout: "", exitCode: 0))
+        }
+        do {
+            _ = try await GradleTestRunner(shell: ShellContext(executor: hung), timeout: .seconds(90))
+                .run(task: GradleTask.custom(":app:test"), in: GradleProject(directory: scratch.url.path))
+            Issue.record("A hung command must not look like a finished run")
+        } catch MobileKitError.timedOut(_, let seconds) {
+            #expect(seconds == 90)
         }
     }
 
@@ -77,7 +139,7 @@ struct TestRunnerTests {
 
         let merged = try await GradleTestResults.read(projectDirectory: scratch.url.path, task: "test")
         let run = try #require(merged)
-        #expect(run.summary.flaky == 2)
+        #expect(run.summary == .init(passed: 4, failed: 2, skipped: 2, flaky: 2, errored: 0))
         #expect(run.testCases.allSatisfy { !$0.stableID.hasPrefix("input-") })
     }
 
@@ -170,6 +232,28 @@ struct TestRunnerTests {
         #expect(execution.run.testCases.map(\.name).sorted() == ["invalid", "valid"])
         #expect(execution.artifacts == [xml.path])
         #expect(execution.exitCode == 3)
+    }
+
+    @Test("Jest and Flutter runners pass the caller's output destinations to the command")
+    func streamingDestinations() async throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        try Data(#"{"scripts": {"test": "jest"}}"#.utf8).write(to: scratch.url.appending(path: "package.json"))
+        try FileManager.default.createDirectory(at: scratch.url.appending(path: "node_modules"), withIntermediateDirectories: true)
+        let seen = Mutex<[String]>([])
+        let executor = MockExecutor { command, _ in
+            let streams = "\(command.stdoutDestination)|\(command.stderrDestination)"
+            seen.withLock { $0.append("\(command.executableName):\(streams)") }
+            return ShellOutput(exitCode: 1)
+        }
+        let project = JavaScriptProject(root: scratch.url.path, shell: ShellContext(executor: executor))
+        _ = try? await JestTestRunner(shell: ShellContext(executor: executor), output: .streamingToStderr).run(project: project)
+        _ = try? await FlutterTestRunner(shell: ShellContext(executor: executor), output: .streamingToStderr)
+            .runUnitTests(in: scratch.url.path)
+        let calls = seen.withLock { $0 }
+        let tee = "\(OutputDestination.teeTo(.stderr))"
+        #expect(calls.count == 2)
+        #expect(calls.allSatisfy { $0.hasSuffix("\(tee)|\(tee)") }, "Every command streams to stderr: \(calls)")
     }
 
     @Test("Jest needs the script to run Jest")

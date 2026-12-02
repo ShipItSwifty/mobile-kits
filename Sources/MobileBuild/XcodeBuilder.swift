@@ -11,14 +11,24 @@ public enum XcodeContainer: Sendable, Equatable {
     case workspace(String)
 }
 
+/// The Simulator platforms `xcodebuild -destination` can target.
+public enum XcodeSimulatorPlatform: String, Sendable, Equatable, CaseIterable {
+    case iOS = "iOS Simulator"
+    case tvOS = "tvOS Simulator"
+    case watchOS = "watchOS Simulator"
+    case visionOS = "visionOS Simulator"
+}
+
 /// Where an Xcode build runs or which platform it targets (`-destination`).
 public enum XcodeDestination: Sendable, Equatable {
     /// `generic/platform=iOS Simulator`: builds for every simulator, runs on none.
     case anyIOSSimulator
     /// `generic/platform=iOS`: device builds, for archives.
     case anyIOSDevice
-    /// One simulator by UDID.
-    case simulator(udid: String)
+    /// `generic/platform=<platform>`: builds for every simulator of `platform`, runs on none.
+    case anySimulator(XcodeSimulatorPlatform)
+    /// One simulator by UDID, of any Simulator platform (iOS unless stated).
+    case simulator(udid: String, platform: XcodeSimulatorPlatform = .iOS)
     /// One physical device by UDID.
     case device(udid: String)
     case macOS
@@ -29,12 +39,25 @@ public enum XcodeDestination: Sendable, Equatable {
         switch self {
         case .anyIOSSimulator: "generic/platform=iOS Simulator"
         case .anyIOSDevice: "generic/platform=iOS"
-        case .simulator(let udid): "platform=iOS Simulator,id=\(udid)"
+        case .anySimulator(let platform): "generic/platform=\(platform.rawValue)"
+        case .simulator(let udid, let platform): "platform=\(platform.rawValue),id=\(udid)"
         case .device(let udid): "platform=iOS,id=\(udid)"
         case .macOS: "platform=macOS"
         case .custom(let value): value
         }
     }
+}
+
+/// How ``XcodeBuilder`` finds the products a build wrote.
+public enum XcodeProductDiscovery: Sendable, Equatable {
+    /// Runs `xcodebuild -showBuildSettings -json` after the build (resolves packages again and can
+    /// take several seconds).
+    case readBuildSettings
+    /// Reports no products; for callers that already know where the build writes.
+    case skip
+    /// Reads products from settings the caller already has, such as an earlier
+    /// ``XcodeBuilder/buildSettings(for:)`` result for the same request.
+    case settings([XcodeTargetSettings])
 }
 
 /// What to build with `xcodebuild`.
@@ -142,11 +165,15 @@ public struct ExportOptions: Sendable, Equatable {
 public struct XcodeBuilder: Sendable {
     private let shell: ShellContext
     private let output: BuildOutput
+    private let timeout: Duration?
     private let logger = Logger.forType(XcodeBuilder.self)
 
-    public init(shell: ShellContext = .init(), output: BuildOutput = .init()) {
+    /// - Parameter timeout: Limit for each build command; exceeding it throws
+    ///   ``MobileKitError/timedOut(operation:seconds:)``. `nil` waits indefinitely.
+    public init(shell: ShellContext = .init(), output: BuildOutput = .init(), timeout: Duration? = nil) {
         self.shell = shell
         self.output = output
+        self.timeout = timeout
     }
 
     /// The `xcodebuild` invocation for `request`, before an action is selected.
@@ -174,24 +201,33 @@ public struct XcodeBuilder: Sendable {
     }
 
     /// `xcodebuild build`, returning the built `.app` bundles and dSYMs.
-    public func build(_ request: XcodeBuildRequest, clean: Bool = false) async throws -> BuildOutcome {
+    ///
+    /// - Parameter productDiscovery: How to find the products; ``XcodeProductDiscovery/readBuildSettings``
+    ///   unless the caller already has the settings or does not need the products.
+    public func build(
+        _ request: XcodeBuildRequest, clean: Bool = false, productDiscovery: XcodeProductDiscovery = .readBuildSettings
+    ) async throws -> BuildOutcome {
         logger.info("xcodebuild build", metadata: ["scheme": "\(request.scheme)", "configuration": "\(request.configuration)"])
-        let (log, duration) = try await runBuild(command(for: request).build(clean: clean), backend: .xcodebuild) {
-            XcodeBuildLogSummary.parse($0).resultLine
+        let (log, duration) = try await runBuild(command(for: request).build(clean: clean), backend: .xcodebuild, timeout: timeout) {
+            XcodeBuildLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
         }
-        let products = try await products(for: request)
+        let products = try await products(for: request, discovery: productDiscovery)
         return outcome(log, duration: duration, artifacts: products.artifacts, diagnostics: products.diagnostics)
     }
 
     /// `xcodebuild build-for-testing`, returning the products plus the `.xctestrun` files that
     /// `test-without-building` runs.
-    public func buildForTesting(_ request: XcodeBuildRequest) async throws -> BuildOutcome {
+    ///
+    /// - Parameter productDiscovery: How to find the products and the `.xctestrun` directory.
+    public func buildForTesting(
+        _ request: XcodeBuildRequest, productDiscovery: XcodeProductDiscovery = .readBuildSettings
+    ) async throws -> BuildOutcome {
         logger.info("xcodebuild build-for-testing", metadata: ["scheme": "\(request.scheme)"])
         let started = Date()
-        let (log, duration) = try await runBuild(command(for: request).buildForTesting(), backend: .xcodebuild) {
-            XcodeBuildLogSummary.parse($0).resultLine
+        let (log, duration) = try await runBuild(command(for: request).buildForTesting(), backend: .xcodebuild, timeout: timeout) {
+            XcodeBuildLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
         }
-        let products = try await products(for: request)
+        let products = try await products(for: request, discovery: productDiscovery)
         let testRuns = Self.xctestrunFiles(in: products.productsDirectory, modifiedSince: started)
         return outcome(
             log, duration: duration, artifacts: products.artifacts + testRuns.map { BuildArtifact(kind: .xctestrun, path: $0) },
@@ -208,8 +244,8 @@ public struct XcodeBuilder: Sendable {
         logger.info("xcodebuild build-for-testing", metadata: ["scheme": "\(request.scheme)", "products": "\(testProductsPath)"])
         var resolved = request
         resolved.additionalOptions.append(.testProductsPath(testProductsPath))
-        let (log, duration) = try await runBuild(command(for: resolved).buildForTesting(), backend: .xcodebuild) {
-            XcodeBuildLogSummary.parse($0).resultLine
+        let (log, duration) = try await runBuild(command(for: resolved).buildForTesting(), backend: .xcodebuild, timeout: timeout) {
+            XcodeBuildLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
         }
         let written = FileManager.default.fileExists(atPath: testProductsPath)
         return outcome(
@@ -220,8 +256,8 @@ public struct XcodeBuilder: Sendable {
     /// `xcodebuild archive -archivePath <path>`.
     public func archive(_ request: XcodeBuildRequest, archivePath: String) async throws -> BuildOutcome {
         logger.info("xcodebuild archive", metadata: ["scheme": "\(request.scheme)", "archive": "\(archivePath)"])
-        let (log, duration) = try await runBuild(command(for: request).archive(path: archivePath), backend: .xcodebuild) {
-            XcodeBuildLogSummary.parse($0).resultLine
+        let (log, duration) = try await runBuild(command(for: request).archive(path: archivePath), backend: .xcodebuild, timeout: timeout) {
+            XcodeBuildLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
         }
         var artifacts = [BuildArtifact(kind: .xcarchive, path: archivePath)]
         let dsyms = (archivePath as NSString).appendingPathComponent("dSYMs")
@@ -250,7 +286,9 @@ public struct XcodeBuilder: Sendable {
             .settingStderrDestination(output.stderr)
         for option in additionalOptions { xcodebuild = xcodebuild.option(option) }
         let family = xcodebuild.exportArchive(archivePath: archivePath, exportPath: exportPath, exportOptionsPlist: plist.path)
-        let (log, duration) = try await runBuild(family, backend: .xcodebuild) { XcodeBuildLogSummary.parse($0).resultLine }
+        let (log, duration) = try await runBuild(family, backend: .xcodebuild, timeout: timeout) {
+            XcodeBuildLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
+        }
         let ipas = ((try? FileManager.default.contentsOfDirectory(atPath: exportPath)) ?? []).sorted().filter { $0.hasSuffix(".ipa") }
         return outcome(
             log, duration: duration,
@@ -275,14 +313,22 @@ public struct XcodeBuilder: Sendable {
         var diagnostics: [String]
     }
 
-    private func products(for request: XcodeBuildRequest) async throws -> Products {
+    private func products(for request: XcodeBuildRequest, discovery: XcodeProductDiscovery) async throws -> Products {
         let targets: [XcodeTargetSettings]
-        do {
-            targets = try await buildSettings(for: request)
-        } catch {
-            logger.error("Could not read build settings", metadata: ["scheme": "\(request.scheme)", "error": "\(error)"])
-            return Products(
-                artifacts: [], productsDirectory: nil, diagnostics: ["Could not read build settings: \(error.localizedDescription)"])
+        switch discovery {
+        case .skip:
+            logger.debug("Skipping product discovery", metadata: ["scheme": "\(request.scheme)"])
+            return Products(artifacts: [], productsDirectory: nil, diagnostics: [])
+        case .settings(let known):
+            targets = known
+        case .readBuildSettings:
+            do {
+                targets = try await buildSettings(for: request)
+            } catch {
+                logger.error("Could not read build settings", metadata: ["scheme": "\(request.scheme)", "error": "\(error)"])
+                return Products(
+                    artifacts: [], productsDirectory: nil, diagnostics: ["Could not read build settings: \(error.localizedDescription)"])
+            }
         }
         var artifacts: [BuildArtifact] = []
         for target in targets {
@@ -308,7 +354,7 @@ public struct XcodeBuilder: Sendable {
     }
 
     private func outcome(_ log: ShellOutput, duration: Double, artifacts: [BuildArtifact], diagnostics: [String] = []) -> BuildOutcome {
-        let summary = XcodeBuildLogSummary.parse(log.stdout + "\n" + log.stderr)
+        let summary = XcodeBuildLogSummary.parse(stdout: log.stdout, stderr: log.stderr)
         return BuildOutcome(
             backend: .xcodebuild, artifacts: artifacts, warnings: summary.warningCount, errors: summary.errorCount,
             resultLine: summary.resultLine, durationSeconds: duration, output: log, diagnostics: diagnostics)
