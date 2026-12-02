@@ -184,7 +184,7 @@ public struct XcodeTestRunner: Sendable {
     }
 
     /// `xcodebuild test-without-building -testProductsPath <bundle>`, reusing the `.xctestproducts`
-    /// bundle ``XcodeBuilder/buildForTesting(_:testProductsPath:)`` wrote.
+    /// bundle `XcodeBuilder.buildForTesting` wrote.
     public func testWithoutBuilding(
         testProducts: String,
         destination: XcodeDestination,
@@ -344,7 +344,7 @@ public enum GradleTestResults {
         var runs: [ParsedTestRun] = []
         for directory in directories {
             runs.append(
-                try await AndroidJUnitTestParser().parse(
+                try await JUnitTestParser().parse(
                     reportDirectory: directory.path, runner: runner, framework: framework, identityRoot: projectDirectory))
         }
         let destinations = runs.flatMap(\.destinations).reduce(into: [TestDestination]()) { if !$0.contains($1) { $0.append($1) } }
@@ -641,7 +641,7 @@ public struct BazelTestRunner: Sendable {
         var runs: [ParsedTestRun] = []
         for test in finalAttempts {
             for file in test.junitFiles where FileManager.default.fileExists(atPath: file) {
-                let parsed = try await AndroidJUnitTestParser().parse(reportDirectory: file, runner: .other("bazel"))
+                let parsed = try await JUnitTestParser().parse(reportDirectory: file, runner: .other("bazel"))
                 runs.append(parsed)
             }
         }

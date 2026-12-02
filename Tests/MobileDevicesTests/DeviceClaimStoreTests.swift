@@ -108,14 +108,14 @@ struct DeviceClaimStoreTests {
         try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
         let json = """
             {
-              "appID" : "com.jot",
+              "appID" : "com.example.app",
               "bootedByLease" : true,
               "createdAt" : "2099-01-01T00:00:00.123Z",
               "deviceID" : "A1B2",
               "expiresAt" : "2099-01-01T01:00:00Z",
               "holderPID" : 4242,
               "id" : "lease-abcd1234",
-              "owner" : "shipit pid 1",
+              "owner" : "test-runner",
               "platform" : "ios",
               "port" : 22087
             }
@@ -127,7 +127,39 @@ struct DeviceClaimStoreTests {
         #expect(claim.holderPID == 4242)
         #expect(claim.platform == .ios)
         let encoded = try #require(String(bytes: DeviceClaimStore.encoder.encode(claim), encoding: .utf8))
-        #expect(encoded.contains(#""createdAt" : "2099-01-01T00:00:00.123Z""#))
+        #expect(
+            encoded
+                == """
+                {
+                  "appID" : "com.example.app",
+                  "bootedByLease" : true,
+                  "createdAt" : "2099-01-01T00:00:00.123Z",
+                  "deviceID" : "A1B2",
+                  "expiresAt" : "2099-01-01T01:00:00.000Z",
+                  "holderPID" : 4242,
+                  "id" : "lease-abcd1234",
+                  "owner" : "test-runner",
+                  "platform" : "ios",
+                  "port" : 22087
+                }
+                """)
+    }
+
+    @Test("An active session can renew its claim while holding the session lock")
+    func renewWhileSessionIsLocked() throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let store = store(scratch)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let original = try store.acquire(platform: .android, deviceID: "S", now: start)
+        let lock = try DeviceSessionLock(deviceID: original.deviceID, store: store)
+        defer { lock.release() }
+
+        let renewalTime = start.addingTimeInterval(30)
+        let renewed = try store.renew(original, now: renewalTime)
+        #expect(renewed.id == original.id)
+        #expect(renewed.expiresAt == original.expiresAt.addingTimeInterval(30))
+        #expect(store.claim(forDevice: original.deviceID, now: renewalTime) == renewed)
     }
 
     @Test("Dates are written and read exactly as ISO8601DateFormatter did")

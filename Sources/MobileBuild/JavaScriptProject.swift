@@ -82,7 +82,7 @@ public struct JavaScriptProject: Sendable {
     /// - Parameters:
     ///   - output: Where the script's output goes while it runs; captured by default.
     ///   - timeout: Limit for the script; exceeding it throws ``MobileKitError/timedOut(operation:seconds:)``.
-    /// - Throws: ``MobileKitError/notFound(_:)`` when `package.json` has no such script.
+    /// - Throws: `MobileKitError.notFound` when `package.json` has no such script.
     public func run(
         script name: String, arguments: [String] = [], environment: [String: String] = [:], output: BuildOutput = .init(),
         timeout: Duration? = nil

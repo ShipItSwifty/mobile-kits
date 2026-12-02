@@ -125,25 +125,22 @@ struct TestRunnerTests {
         #expect(execution.artifacts.count == 1)
     }
 
-    @Test("Merged Gradle report directories sum flaky tests with the other counts")
-    func gradleMergedFlakyCount() async throws {
+    @Test("Merged Gradle reports retain flaky counts without changing test identities")
+    func gradleMergedFlakyCounts() async throws {
         let scratch = try TemporaryDirectory()
         defer { try? scratch.remove() }
-        let flaky = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuite name="com.example.FlakyTest" tests="2" skipped="0" failures="1" errors="0" time="0.2">
-              <testcase name="sometimes" classname="com.example.FlakyTest" time="0.1"><failure message="boom">trace</failure></testcase>
-              <testcase name="sometimes" classname="com.example.FlakyTest" time="0.1"/>
-            </testsuite>
-            """
+        let fixture = Self.fixtures.appending(path: "gradle-test-retry/build/test-results/test/TEST-probe.ProbeTest.xml")
+        let data = try Data(contentsOf: fixture)
         for module in ["app", "lib"] {
             let reports = scratch.url.appending(path: "\(module)/build/test-results/test")
             try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
-            try Data(flaky.utf8).write(to: reports.appending(path: "TEST-com.example.FlakyTest.xml"))
+            try data.write(to: reports.appending(path: "TEST-probe.ProbeTest.xml"))
         }
-        let run = try #require(await GradleTestResults.read(projectDirectory: scratch.url.path, task: "test"))
-        #expect(run.summary.flaky == 2)
-        #expect(run.summary.passed == 2)
+
+        let merged = try await GradleTestResults.read(projectDirectory: scratch.url.path, task: "test")
+        let run = try #require(merged)
+        #expect(run.summary == .init(passed: 4, failed: 2, skipped: 2, flaky: 2, errored: 0))
+        #expect(run.testCases.allSatisfy { !$0.stableID.hasPrefix("input-") })
     }
 
     @Test("NO-SOURCE for the test task is a not-executed run, never a pass")
