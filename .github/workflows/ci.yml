@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +16,7 @@ concurrency:
 jobs:
   macos:
     name: macOS
-    runs-on: macos-26
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -30,8 +29,8 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: .build
-          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved', 'Package.swift') }}
-          restore-keys: ${{ runner.os }}-spm-
+          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-spm-
       - name: Format lint
         run: swift format lint --recursive --strict --configuration .swift-format Sources Tests Package.swift
       - name: Build
