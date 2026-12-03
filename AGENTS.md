@@ -48,5 +48,6 @@ operations throw `MobileKitError.unsupportedHost` there instead of being compile
   build event stream, Flutter's `✓ Built` lines), never from guessing conventional paths.
 - `DeviceClaimStore`'s files are an interchange format other tools read: keep field names and dates stable.
 - Inspection never runs repository code (`Package.swift`, Gradle scripts, Tuist manifests).
-- Bare SemVer tags (`0.1.0`). Pre-1.0, breaking changes are fine; consumers track `main`.
+- Bare SemVer tags (`0.1.0`). Pre-1.0, minor releases may change APIs.
+  Use a next-minor version requirement in consumer examples.
 - No `CHANGELOG.md`; release notes go in GitHub Releases.
