@@ -21,7 +21,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/maniramezan/SwiftyShell.git", from: "0.7.0"),
-        .package(url: "https://github.com/ShipItSwifty/cli-wrappers.git", .upToNextMinor(from: "0.1.0")),
+        .package(url: "https://github.com/ShipItSwifty/cli-wrappers.git", .upToNextMinor(from: "0.2.0")),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.16.1"),
         // Swift source inspection, used only by MobileProject.
         .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "604.0.0"),
