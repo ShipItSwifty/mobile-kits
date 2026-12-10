@@ -1,13 +1,13 @@
 {
-  "originHash" : "188c310c661c74ce7ef957874e8d54dae5601c85dee4002a73f8139b376105df",
+  "originHash" : "423b834d0736e16abbf102cfd1f3d542cab40bbb5f9fdc897d56979ca1190462",
   "pins" : [
     {
       "identity" : "cli-wrappers",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ShipItSwifty/cli-wrappers.git",
       "state" : {
-        "revision" : "9866c3cc25b47d1bd8b6dce865039d5a9acb77ad",
-        "version" : "0.1.0"
+        "revision" : "5dbd1281f5f53b427e3ca0ee258f108deed83034",
+        "version" : "0.2.0"
       }
     },
     {
