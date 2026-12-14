@@ -1,5 +1,5 @@
 {
-  "originHash" : "423b834d0736e16abbf102cfd1f3d542cab40bbb5f9fdc897d56979ca1190462",
+  "originHash" : "60458a523270c2f9c0aa3e202925b2f3f77bde4a5cbdc9478caffddc968fa76a",
   "pins" : [
     {
       "identity" : "cli-wrappers",
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-log.git",
       "state" : {
-        "revision" : "c7413d967b97aae67c46452bf7645bdb7b200e8e",
-        "version" : "1.17.2"
+        "revision" : "a8e21d20ba39cdcbd148faf0ea78c7c28206449c",
+        "version" : "1.18.0"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/maniramezan/SwiftTestCommons.git",
       "state" : {
-        "revision" : "efe30d0f3a5165e2906d435bbcc5748852a62c25",
-        "version" : "0.5.0"
+        "revision" : "d27572074e7366ece9d355cf3bfc6715a518faaa",
+        "version" : "0.6.0"
       }
     },
     {
