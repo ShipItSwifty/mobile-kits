@@ -124,7 +124,16 @@ do {
     print(change.changed ?? true, change.recovery)
 } catch let failure as SimulatorPostureChangeFailure {
     print(failure.kind.rawValue, failure.acted)
+    // With several Device Hub copies installed or running, list them and let the user pick one.
+    for candidate in failure.deviceHubCandidates {
+        print(candidate.path, candidate.version ?? "", candidate.processIdentifier.map(String.init) ?? "not running")
+    }
 }
+
+// Use the chosen copy for every call of a setter, or for one call.
+let chosen = "/Applications/Xcode-beta.app/Contents/Applications/DeviceHub.app"
+_ = try await SimulatorPostureSetter(deviceHubApplication: chosen).setPosture(.closed, of: udid)
+_ = try await SimulatorPostureSetter().setPosture(.opened, of: udid, deviceHubApplication: chosen)
 ```
 
 **Errors:** core and device operations report `MobileKitError`; build operations throw

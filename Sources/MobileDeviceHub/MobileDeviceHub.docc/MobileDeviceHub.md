@@ -39,6 +39,31 @@ Device Hub's layout is private to Xcode. Anything this build does not recognize 
 pose buttons in left-to-right order, a missing sidebar row, a window title that names another
 device) ends in a named ``DeviceHubError`` rather than a guess.
 
+### Choosing a Device Hub copy
+
+With one copy, nothing needs choosing. With none running, the copy inside the Xcode that
+`xcode-select -p` names is started. Otherwise several running copies, or several installed copies
+with none inside the selected Xcode, are not guessed between: the result is
+``DeviceHubAvailability/multipleCopies(_:)`` (`device_hub_multiple_copies`), and
+``DeviceHubAvailability/candidates``, ``DeviceHubError/candidates`` and
+``SimulatorPostureChangeFailure/deviceHubCandidates`` list each copy's path, version and process
+id so a person can pick one.
+
+Pass the chosen app bundle's path as `application` to ``DeviceHubController/system(lockDirectory:application:)``,
+as `deviceHubApplication` to ``SimulatorPostureSetter/init(shell:lockDirectory:deviceHubApplication:)``,
+or for one call to ``SimulatorPostureSetter/setPosture(_:of:timeout:deviceHubApplication:)``. The
+chosen copy:
+
+- must be a Device Hub app bundle (bundle identifier `com.apple.dt.Devices`), or the result is
+  ``DeviceHubAvailability/chosenCopyInvalid(path:reason:)`` and nothing runs;
+- is used when it is running, even beside other copies, because a session talks to that one
+  process only;
+- is started in the background when no copy runs;
+- is never started next to another running copy. That is
+  ``DeviceHubAvailability/chosenCopyNotRunning(chosen:running:)``, reported as
+  `device_hub_multiple_copies` with both copies as candidates, so the person can quit the other one
+  or choose it instead. Device Hub is never quit for them.
+
 ### What a person at the Mac sees
 
 Device Hub's selected device changes for a few seconds and is put back. The pointer, the keyboard
