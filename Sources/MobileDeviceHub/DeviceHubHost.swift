@@ -62,11 +62,12 @@ extension DeviceHubAvailability {
     }
 
     private static func resolveChosen(_ path: String, host: any DeviceHubHost, running: [DeviceHubApp]) -> DeviceHubAvailability {
-        guard host.fileExists(atPath: path) else { return .chosenCopyInvalid(path: path, reason: "nothing is at this path") }
-        let identifier = host.bundleIdentifier(ofAppAt: path)
+        guard host.fileExists(atPath: path) else { return .chosenCopyInvalid(path: path, reason: .pathMissing) }
+        guard let identifier = host.bundleIdentifier(ofAppAt: path) else {
+            return .chosenCopyInvalid(path: path, reason: .unreadableBundle)
+        }
         guard identifier == DeviceHubController.bundleIdentifier else {
-            let found = identifier.map { "its bundle identifier is \($0)" } ?? "it is not an app bundle"
-            return .chosenCopyInvalid(path: path, reason: "\(found), not \(DeviceHubController.bundleIdentifier)")
+            return .chosenCopyInvalid(path: path, reason: .notDeviceHub(bundleIdentifier: identifier))
         }
         if let app = running.first(where: { standardized($0.path) == path }) { return .running(app) }
         let chosen = DeviceHubApp(path: path, version: host.version(ofAppAt: path))

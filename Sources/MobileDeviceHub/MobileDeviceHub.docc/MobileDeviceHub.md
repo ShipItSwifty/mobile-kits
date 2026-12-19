@@ -55,7 +55,11 @@ or for one call to ``SimulatorPostureSetter/setPosture(_:of:timeout:deviceHubApp
 chosen copy:
 
 - must be a Device Hub app bundle (bundle identifier `com.apple.dt.Devices`), or the result is
-  ``DeviceHubAvailability/chosenCopyInvalid(path:reason:)`` and nothing runs;
+  ``DeviceHubAvailability/chosenCopyInvalid(path:reason:)``, reported as `device_hub_invalid_copy`,
+  and nothing runs. That is a problem with the path, separate from `device_hub_not_running`: its
+  ``DeviceHubInvalidCopyReason`` says whether nothing is at the path, the path is not a readable
+  app bundle, or the bundle has another identifier, and
+  ``SimulatorPostureChangeFailure/deviceHubInvalidCopyReason`` carries it to the caller;
 - is used when it is running, even beside other copies, because a session talks to that one
   process only;
 - is started in the background when no copy runs;
@@ -89,6 +93,7 @@ is never quit.
 - ``DeviceHubPose``
 - ``DeviceHubTarget``
 - ``DeviceHubAvailability``
+- ``DeviceHubInvalidCopyReason``
 - ``DeviceHubApp``
 - ``DeviceHubSessionReport``
 - ``DeviceHubPressReport``

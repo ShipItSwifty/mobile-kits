@@ -136,6 +136,26 @@ _ = try await SimulatorPostureSetter(deviceHubApplication: chosen).setPosture(.c
 _ = try await SimulatorPostureSetter().setPosture(.opened, of: udid, deviceHubApplication: chosen)
 ```
 
+A failed posture change names why in `failure.kind.rawValue`:
+
+| Name | Meaning |
+| --- | --- |
+| `unsupported_host` | Not a Mac. |
+| `desktop_session_missing` | The process runs outside the Mac's desktop session, for example over SSH. |
+| `accessibility_not_granted` | macOS Accessibility is not granted to the app the process runs in. |
+| `device_hub_not_running` | No Device Hub copy is installed, or the copy started did not come up. |
+| `device_hub_invalid_copy` | The chosen Device Hub path is missing or is not a Device Hub app; `failure.deviceHubInvalidCopyReason` says which. |
+| `device_hub_multiple_copies` | Several copies are running or installed and none is preferred; `failure.deviceHubCandidates` lists them. |
+| `device_hub_busy` | Another process held Device Hub past the wait. |
+| `device_hub_device_not_shown` | No Device Hub window or sidebar row shows the device. |
+| `device_hub_name_ambiguous` | Two booted simulators share the target's name. |
+| `device_hub_controls_missing` | Device Hub does not show exactly three pose buttons in order. |
+| `device_hub_selection_changed` | Device Hub's selection changed under the session twice. |
+| `device_hub_timeout` | Accessibility calls kept timing out. |
+| `device_hub_accessibility_error` | Device Hub answered an Accessibility call with an unexpected error. |
+| `posture_not_reached` | A press landed and the hinge settled on another posture. |
+| `posture_unknown` | A press was sent and no read could tell the posture. |
+
 **Errors:** core and device operations report `MobileKitError`; build operations throw
 `BuildFailure` when a build ran but failed; test runners throw `TestExecutionFailure` when no
 usable test results were produced. Test failures themselves remain in `TestExecution.run`.

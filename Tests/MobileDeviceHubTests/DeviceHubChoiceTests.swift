@@ -61,24 +61,48 @@ struct DeviceHubChoiceTests {
         #expect(availability.candidates == [chosen, running])
     }
 
-    @Test("A chosen path that is missing or is not Device Hub is rejected before anything runs")
-    func chosenInvalid() {
-        let facts = Copies.facts
-        let missing = resolve(facts, chosen: "/Applications/Missing.app")
-        #expect(missing == .chosenCopyInvalid(path: "/Applications/Missing.app", reason: "nothing is at this path"))
-        #expect(missing.failureKind == .notRunning)
+    @Test("A missing chosen path is an invalid copy, not a copy that is not running")
+    func chosenMissing() {
+        let missing = resolve(Copies.facts, chosen: "/Applications/Missing.app")
+        #expect(missing == .chosenCopyInvalid(path: "/Applications/Missing.app", reason: .pathMissing))
+        #expect(missing.failureKind == .invalidCopy)
+        #expect(missing.invalidCopyReason == .pathMissing)
         #expect(!missing.canControl)
-        let other = resolve(facts, chosen: Copies.other)
+        #expect(missing.candidates.isEmpty)
+        let error = DeviceHubError.unavailable(missing)
+        #expect(error.kind.rawValue == "device_hub_invalid_copy")
+        #expect(error.invalidCopyReason == .pathMissing)
+        #expect(error.errorDescription == "The chosen Device Hub at /Applications/Missing.app cannot be used: nothing is at this path.")
+    }
+
+    @Test("A chosen app bundle with another bundle identifier names that identifier")
+    func chosenNotDeviceHub() {
+        let other = resolve(Copies.facts, chosen: Copies.other)
+        let reason = DeviceHubInvalidCopyReason.notDeviceHub(bundleIdentifier: "com.example.app")
+        #expect(other == .chosenCopyInvalid(path: Copies.other, reason: reason))
+        #expect(other.failureKind == .invalidCopy)
+        #expect(DeviceHubError.unavailable(other).invalidCopyReason == reason)
+        #expect(reason.description == "its bundle identifier is com.example.app, not \(DeviceHubController.bundleIdentifier)")
+    }
+
+    @Test("A chosen path whose bundle identifier cannot be read is an unreadable bundle")
+    func chosenUnreadable() {
+        var facts = Copies.facts
+        facts.bundles["/Applications/Folder"] = ""
+        let unreadable = resolve(facts, chosen: "/Applications/Folder")
+        #expect(unreadable == .chosenCopyInvalid(path: "/Applications/Folder", reason: .unreadableBundle))
+        #expect(unreadable.failureKind == .invalidCopy)
+        #expect(DeviceHubError.unavailable(unreadable).invalidCopyReason == .unreadableBundle)
         #expect(
-            other
-                == .chosenCopyInvalid(
-                    path: Copies.other, reason: "its bundle identifier is com.example.app, not \(DeviceHubController.bundleIdentifier)"))
-        var unreadable = facts
-        unreadable.bundles["/Applications/Folder"] = ""
-        #expect(
-            resolve(unreadable, chosen: "/Applications/Folder")
-                == .chosenCopyInvalid(
-                    path: "/Applications/Folder", reason: "it is not an app bundle, not \(DeviceHubController.bundleIdentifier)"))
+            DeviceHubInvalidCopyReason.unreadableBundle.description == "it is not an app bundle, or its bundle identifier cannot be read")
+    }
+
+    @Test("Only an invalid chosen copy carries a reason")
+    func reasonOnlyForInvalidCopy() {
+        #expect(DeviceHubAvailability.notInstalled.invalidCopyReason == nil)
+        #expect(DeviceHubAvailability.notInstalled.failureKind == .notRunning)
+        #expect(DeviceHubError.launchFailed(path: Copies.beta, reason: "no").invalidCopyReason == nil)
+        #expect(DeviceHubError.launchFailed(path: Copies.beta, reason: "no").kind == .notRunning)
     }
 
     @Test("Host checks still come first with a chosen copy")

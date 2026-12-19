@@ -117,6 +117,12 @@ public struct SimulatorPostureChangeFailure: Error, Sendable, Equatable, Localiz
         deviceHubError?.candidates ?? []
     }
 
+    /// What is wrong with the chosen Device Hub path when the failure is `device_hub_invalid_copy`;
+    /// `nil` for other failures.
+    public var deviceHubInvalidCopyReason: DeviceHubInvalidCopyReason? {
+        deviceHubError?.invalidCopyReason
+    }
+
     public var errorDescription: String? {
         switch kind {
         case .deviceHub:

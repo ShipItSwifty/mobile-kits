@@ -94,9 +94,9 @@ public enum DeviceHubAvailability: Sendable, Equatable {
     /// the selected Xcode. Nothing is guessed: the candidates are listed by path, with the process
     /// id of each running one, so a person can pick one and pass its path as the chosen copy.
     case multipleCopies([DeviceHubApp])
-    /// The chosen copy is not a Device Hub app: nothing is at the path, or its bundle identifier is
-    /// not ``DeviceHubController/bundleIdentifier``.
-    case chosenCopyInvalid(path: String, reason: String)
+    /// The chosen copy is not a Device Hub app; `reason` says what is wrong with the path. Reported
+    /// as ``DeviceHubFailureKind/invalidCopy``, not as a copy that is not running.
+    case chosenCopyInvalid(path: String, reason: DeviceHubInvalidCopyReason)
     /// The chosen copy is not running but another copy is. A second Device Hub is not started next
     /// to the running one; quit it, or choose it instead.
     case chosenCopyNotRunning(chosen: DeviceHubApp, running: [DeviceHubApp])
@@ -109,6 +109,12 @@ public enum DeviceHubAvailability: Sendable, Equatable {
         case .chosenCopyNotRunning(let chosen, let running): ([chosen] + running).sorted { $0.path < $1.path }
         default: []
         }
+    }
+
+    /// What is wrong with the chosen copy's path when it is not a Device Hub app; `nil` otherwise.
+    public var invalidCopyReason: DeviceHubInvalidCopyReason? {
+        guard case .chosenCopyInvalid(_, let reason) = self else { return nil }
+        return reason
     }
 
     /// Whether a session can start: a copy is running or one would be launched.
@@ -126,8 +132,33 @@ public enum DeviceHubAvailability: Sendable, Equatable {
         case .unsupportedHost: .unsupportedHost
         case .noDesktopSession: .desktopSessionMissing
         case .accessibilityNotGranted: .accessibilityNotGranted
-        case .notInstalled, .chosenCopyInvalid: .notRunning
+        case .notInstalled: .notRunning
+        case .chosenCopyInvalid: .invalidCopy
         case .multipleCopies, .chosenCopyNotRunning: .multipleCopies
+        }
+    }
+}
+
+/// Why a chosen Device Hub path cannot be used.
+public enum DeviceHubInvalidCopyReason: Sendable, Equatable, Hashable, CustomStringConvertible {
+    /// Nothing is at the path.
+    case pathMissing
+    /// Something is at the path, but no bundle identifier could be read from it, so it is not an
+    /// app bundle or its `Info.plist` is unreadable.
+    case unreadableBundle
+    /// The path is an app bundle whose identifier is `bundleIdentifier`, not
+    /// ``DeviceHubController/bundleIdentifier``.
+    case notDeviceHub(bundleIdentifier: String)
+
+    /// A sentence fragment for people, such as "nothing is at this path".
+    public var description: String {
+        switch self {
+        case .pathMissing:
+            "nothing is at this path"
+        case .unreadableBundle:
+            "it is not an app bundle, or its bundle identifier cannot be read"
+        case .notDeviceHub(let identifier):
+            "its bundle identifier is \(identifier), not \(DeviceHubController.bundleIdentifier)"
         }
     }
 }
@@ -210,8 +241,12 @@ public enum DeviceHubFailureKind: String, Sendable, CaseIterable, Hashable {
     case desktopSessionMissing = "desktop_session_missing"
     /// macOS Accessibility is not granted.
     case accessibilityNotGranted = "accessibility_not_granted"
-    /// Device Hub is not running and could not be started.
+    /// Device Hub is not running and could not be started: no copy is installed, or the copy
+    /// started did not come up.
     case notRunning = "device_hub_not_running"
+    /// The chosen Device Hub path is missing or is not a Device Hub app bundle; see
+    /// ``DeviceHubInvalidCopyReason``.
+    case invalidCopy = "device_hub_invalid_copy"
     /// Several Device Hub copies are running or installed and none is preferred.
     case multipleCopies = "device_hub_multiple_copies"
     /// Another process held Device Hub past the wait.
@@ -255,6 +290,13 @@ public enum DeviceHubError: Error, Sendable, Equatable, LocalizedError {
     public var candidates: [DeviceHubApp] {
         guard case .unavailable(let availability) = self else { return [] }
         return availability.candidates
+    }
+
+    /// What is wrong with the chosen copy's path when the error is
+    /// ``DeviceHubFailureKind/invalidCopy``; `nil` otherwise.
+    public var invalidCopyReason: DeviceHubInvalidCopyReason? {
+        guard case .unavailable(let availability) = self else { return nil }
+        return availability.invalidCopyReason
     }
 
     /// The stable failure name.

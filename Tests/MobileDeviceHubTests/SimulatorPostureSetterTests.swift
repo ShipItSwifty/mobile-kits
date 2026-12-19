@@ -113,7 +113,11 @@ struct SimulatorPostureSetterTests {
                 .multipleCopies([DeviceHubApp(path: "/a/DeviceHub.app"), DeviceHubApp(path: "/b/DeviceHub.app")]),
                 "device_hub_multiple_copies"
             ),
-            (.chosenCopyInvalid(path: "/a/Other.app", reason: "not a Device Hub"), "device_hub_not_running"),
+            (.chosenCopyInvalid(path: "/a/Missing.app", reason: .pathMissing), "device_hub_invalid_copy"),
+            (
+                .chosenCopyInvalid(path: "/a/ExampleApp.app", reason: .notDeviceHub(bundleIdentifier: "com.example.app")),
+                "device_hub_invalid_copy"
+            ),
             (.unsupportedHost, "unsupported_host"),
         ]
         for (availability, kind) in cases {
@@ -122,6 +126,7 @@ struct SimulatorPostureSetterTests {
             #expect(failure.kind.rawValue == kind)
             #expect(!failure.acted)
             #expect(failure.deviceHubError == .unavailable(availability))
+            #expect(failure.deviceHubInvalidCopyReason == availability.invalidCopyReason)
             #expect(failure.before.known == .opened)
             #expect(harness.device.current.presses.isEmpty)
             #expect(harness.hub.script.sessions == 0)
@@ -262,7 +267,8 @@ struct SimulatorPostureSetterTests {
         #expect(
             DeviceHubFailureKind.allCases.map(\.rawValue) == [
                 "unsupported_host", "desktop_session_missing", "accessibility_not_granted", "device_hub_not_running",
-                "device_hub_multiple_copies", "device_hub_busy", "device_hub_device_not_shown", "device_hub_name_ambiguous",
+                "device_hub_invalid_copy", "device_hub_multiple_copies", "device_hub_busy", "device_hub_device_not_shown",
+                "device_hub_name_ambiguous",
                 "device_hub_controls_missing", "device_hub_selection_changed", "device_hub_timeout", "device_hub_accessibility_error",
             ])
         #expect(SimulatorPostureFailureKind.postureUnknown.rawValue == "posture_unknown")
