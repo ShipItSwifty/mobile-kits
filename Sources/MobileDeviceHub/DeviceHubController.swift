@@ -32,6 +32,8 @@ public struct DeviceHubController: DeviceHubControlling {
     let lockDirectory: URL
     let clock: AutomationClock
     let timing: DeviceHubTiming
+    /// The path of the Device Hub copy to use, replacing the automatic pick; `nil` picks automatically.
+    public let application: String?
     private let logger = Logger.forType(DeviceHubController.self)
 
     init(
@@ -39,30 +41,48 @@ public struct DeviceHubController: DeviceHubControlling {
         accessibility: any AccessibilityConnecting,
         lockDirectory: URL,
         clock: AutomationClock,
-        timing: DeviceHubTiming = DeviceHubTiming()
+        timing: DeviceHubTiming = DeviceHubTiming(),
+        application: String? = nil
     ) {
         self.host = host
         self.accessibility = accessibility
         self.lockDirectory = lockDirectory
         self.clock = clock
         self.timing = timing
+        self.application = application
     }
 
     /// The controller for this Mac. On another host, ``availability()`` is
     /// ``DeviceHubAvailability/unsupportedHost`` and a session throws
     /// ``DeviceHubError/unavailable(_:)``.
     ///
-    /// - Parameter lockDirectory: Where the host lock lives; every tool driving Device Hub on this
-    ///   login must use the same one.
-    public static func system(lockDirectory: URL = DeviceHubLock.defaultDirectory()) -> DeviceHubController {
+    /// - Parameters:
+    ///   - lockDirectory: Where the host lock lives; every tool driving Device Hub on this login must
+    ///     use the same one.
+    ///   - application: The path of the Device Hub copy to use, such as one of the
+    ///     ``DeviceHubAvailability/candidates`` a ``DeviceHubAvailability/multipleCopies(_:)`` answer
+    ///     listed. `nil` picks automatically; see ``DeviceHubAvailability``.
+    public static func system(lockDirectory: URL = DeviceHubLock.defaultDirectory(), application: String? = nil) -> DeviceHubController {
         DeviceHubController(
-            host: SystemDeviceHubHost(), accessibility: SystemAccessibilityConnector(), lockDirectory: lockDirectory, clock: .system)
+            host: SystemDeviceHubHost(), accessibility: SystemAccessibilityConnector(), lockDirectory: lockDirectory, clock: .system,
+            application: application)
     }
 
+    /// This controller with `application` as the chosen Device Hub copy; `nil` picks automatically.
+    public func choosing(application: String?) -> any DeviceHubControlling {
+        DeviceHubController(
+            host: host, accessibility: accessibility, lockDirectory: lockDirectory, clock: clock, timing: timing,
+            application: application)
+    }
+
+    /// Whether a session can start now. With a chosen copy, it must be a Device Hub bundle; it is
+    /// used when it is running, even beside other copies (a session talks to that one process only),
+    /// started when no copy runs, and reported as ``DeviceHubAvailability/chosenCopyNotRunning(chosen:running:)``,
+    /// not started, when another copy runs instead.
     public func availability() async -> DeviceHubAvailability {
         guard host.isSupported else { return .unsupportedHost }
         let developerDirectory = await host.selectedDeveloperDirectory()
-        return DeviceHubAvailability.resolve(host: host, developerDirectory: developerDirectory)
+        return DeviceHubAvailability.resolve(host: host, developerDirectory: developerDirectory, chosen: application)
     }
 
     public func withPoseControls<T: Sendable>(
@@ -147,9 +167,17 @@ public struct DeviceHubController: DeviceHubControlling {
         default:
             throw DeviceHubError.unavailable(availability)
         }
-        let running = host.runningCopies()
-        if running.count == 1, let app = running.first { return (app, false) }
-        if running.count > 1 { throw DeviceHubError.unavailable(.multipleCopies(running.map(\.path).sorted())) }
+        let developerDirectory = await host.selectedDeveloperDirectory()
+        switch DeviceHubAvailability.resolve(host: host, developerDirectory: developerDirectory, chosen: application) {
+        case .running(let app):
+            return (app, false)
+        case .launchable(let app) where app.path == candidate.path:
+            break
+        case .launchable(let app):
+            throw DeviceHubError.unavailable(.multipleCopies([candidate, app].sorted { $0.path < $1.path }))
+        case let other:
+            throw DeviceHubError.unavailable(other)
+        }
         logger.info("Starting Device Hub in the background", metadata: ["version": "\(candidate.version ?? "unknown")"])
         do {
             try await host.launch(appAt: candidate.path)
@@ -159,7 +187,9 @@ public struct DeviceHubController: DeviceHubControlling {
         }
         let launchDeadline = min(clock.now().addingTimeInterval(timing.launch.timeInterval), deadline)
         while true {
-            if let app = host.runningCopies().first(where: { $0.path == candidate.path && $0.processIdentifier != nil }) {
+            if let app = host.runningCopies().first(where: {
+                DeviceHubAvailability.standardized($0.path) == candidate.path && $0.processIdentifier != nil
+            }) {
                 logger.info("Device Hub started", metadata: ["pid": "\(app.processIdentifier ?? -1)"])
                 return (app, true)
             }

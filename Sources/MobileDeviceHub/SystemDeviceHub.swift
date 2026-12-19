@@ -67,6 +67,14 @@ struct SystemDeviceHubHost: DeviceHubHost {
         Bundle(path: path)?.infoDictionary?["CFBundleShortVersionString"] as? String
     }
 
+    func fileExists(atPath path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path)
+    }
+
+    func bundleIdentifier(ofAppAt path: String) -> String? {
+        Bundle(path: path)?.bundleIdentifier
+    }
+
     func launch(appAt path: String) async throws {
         try await Self.open(URL(fileURLWithPath: path))
     }
@@ -97,6 +105,8 @@ struct SystemDeviceHubHost: DeviceHubHost {
     func installedCopies() -> [String] { [] }
     func selectedDeveloperDirectory() async -> String? { nil }
     func version(ofAppAt path: String) -> String? { nil }
+    func fileExists(atPath path: String) -> Bool { false }
+    func bundleIdentifier(ofAppAt path: String) -> String? { nil }
     func launch(appAt path: String) async throws {
         throw MobileKitError.unsupportedHost("Device Hub needs macOS")
     }

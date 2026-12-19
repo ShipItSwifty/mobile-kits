@@ -259,6 +259,10 @@ final class FakeDeviceHubHost: DeviceHubHost {
         /// Whether a launch makes the copy appear as running.
         var launchStarts = true
         var launches: [String] = []
+        /// Bundle identifiers by path; a path missing here does not exist.
+        var bundles: [String: String] = [
+            "/Applications/Xcode.app/Contents/Applications/DeviceHub.app": "com.apple.dt.Devices"
+        ]
     }
 
     private let state: Mutex<Facts>
@@ -277,6 +281,10 @@ final class FakeDeviceHubHost: DeviceHubHost {
     func installedCopies() -> [String] { state.withLock { $0.installed } }
     func selectedDeveloperDirectory() async -> String? { state.withLock { $0.developerDirectory } }
     func version(ofAppAt path: String) -> String? { "27.3" }
+    func fileExists(atPath path: String) -> Bool { state.withLock { $0.bundles[path] != nil } }
+    func bundleIdentifier(ofAppAt path: String) -> String? {
+        state.withLock { $0.bundles[path].flatMap { $0.isEmpty ? nil : $0 } }
+    }
 
     func launch(appAt path: String) async throws {
         state.withLock { facts in

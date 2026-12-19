@@ -91,8 +91,25 @@ public enum DeviceHubAvailability: Sendable, Equatable {
     /// No copy is running and none is installed.
     case notInstalled
     /// Several copies are running, or none is running and several are installed with none inside
-    /// the selected Xcode. Listed by path; nothing is guessed.
-    case multipleCopies([String])
+    /// the selected Xcode. Nothing is guessed: the candidates are listed by path, with the process
+    /// id of each running one, so a person can pick one and pass its path as the chosen copy.
+    case multipleCopies([DeviceHubApp])
+    /// The chosen copy is not a Device Hub app: nothing is at the path, or its bundle identifier is
+    /// not ``DeviceHubController/bundleIdentifier``.
+    case chosenCopyInvalid(path: String, reason: String)
+    /// The chosen copy is not running but another copy is. A second Device Hub is not started next
+    /// to the running one; quit it, or choose it instead.
+    case chosenCopyNotRunning(chosen: DeviceHubApp, running: [DeviceHubApp])
+
+    /// The copies a person can choose between when the choice was ambiguous or conflicted; empty
+    /// otherwise.
+    public var candidates: [DeviceHubApp] {
+        switch self {
+        case .multipleCopies(let apps): apps
+        case .chosenCopyNotRunning(let chosen, let running): ([chosen] + running).sorted { $0.path < $1.path }
+        default: []
+        }
+    }
 
     /// Whether a session can start: a copy is running or one would be launched.
     public var canControl: Bool {
@@ -109,8 +126,8 @@ public enum DeviceHubAvailability: Sendable, Equatable {
         case .unsupportedHost: .unsupportedHost
         case .noDesktopSession: .desktopSessionMissing
         case .accessibilityNotGranted: .accessibilityNotGranted
-        case .notInstalled: .notRunning
-        case .multipleCopies: .multipleCopies
+        case .notInstalled, .chosenCopyInvalid: .notRunning
+        case .multipleCopies, .chosenCopyNotRunning: .multipleCopies
         }
     }
 }
@@ -234,6 +251,12 @@ public enum DeviceHubError: Error, Sendable, Equatable, LocalizedError {
     /// An Accessibility call failed with `code` (an `AXError`) during `phase`.
     case accessibility(code: Int32, phase: String)
 
+    /// The Device Hub copies a person can choose between, when the error is about which copy to use.
+    public var candidates: [DeviceHubApp] {
+        guard case .unavailable(let availability) = self else { return [] }
+        return availability.candidates
+    }
+
     /// The stable failure name.
     public var kind: DeviceHubFailureKind {
         switch self {
@@ -258,7 +281,12 @@ public enum DeviceHubError: Error, Sendable, Equatable, LocalizedError {
             case .accessibilityNotGranted(let host):
                 "macOS Accessibility is not granted to \(host.map { "\"\($0)\"" } ?? "the app this process runs in")."
             case .notInstalled: "Device Hub is not running and no copy is installed."
-            case .multipleCopies(let paths): "Several Device Hub copies were found: \(paths.joined(separator: ", "))."
+            case .multipleCopies(let apps):
+                "Several Device Hub copies were found; choose one: \(apps.map(\.path).joined(separator: ", "))."
+            case .chosenCopyInvalid(let path, let reason): "The chosen Device Hub at \(path) cannot be used: \(reason)."
+            case .chosenCopyNotRunning(let chosen, let running):
+                "The chosen Device Hub at \(chosen.path) is not running, but \(running.map(\.path).joined(separator: ", ")) is; "
+                    + "quit it or choose it instead."
             case .running, .launchable: "Device Hub is available."
             }
         case .launchFailed(let path, let reason): "Device Hub at \(path) did not start: \(reason)"
@@ -279,11 +307,18 @@ public protocol DeviceHubControlling: Sendable {
     /// Whether a session can start now. Sends no Accessibility message and starts nothing.
     func availability() async -> DeviceHubAvailability
 
+    /// This controller with `application`, the path of a Device Hub app bundle, as the copy to use
+    /// instead of the automatic pick; `nil` picks automatically.
+    func choosing(application: String?) -> any DeviceHubControlling
+
     /// Takes the host lock, starts Device Hub in the background when it is not running, shows
     /// `target`'s pose controls, runs `body`, then puts the earlier selection back, also when
     /// `body` throws or the task is cancelled.
     ///
-    /// - Parameter deadline: When the whole session must end; the restore has its own budget.
+    /// - Parameters:
+    ///   - target: The simulator whose pose buttons to show.
+    ///   - deadline: When the whole session must end; the restore has its own budget.
+    ///   - body: Presses through the controls it is given.
     /// - Throws: ``DeviceHubError``, `CancellationError`, or what `body` throws.
     func withPoseControls<T: Sendable>(
         for target: DeviceHubTarget,

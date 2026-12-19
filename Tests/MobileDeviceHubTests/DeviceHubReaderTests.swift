@@ -174,7 +174,8 @@ struct DeviceHubAvailabilityTests {
         #expect(DeviceHubAvailability.resolve(host: FakeDeviceHubHost(facts), developerDirectory: nil) == .running(facts.running[0]))
         facts.running.append(DeviceHubApp(path: xcode, processIdentifier: 8))
         let availability = DeviceHubAvailability.resolve(host: FakeDeviceHubHost(facts), developerDirectory: nil)
-        #expect(availability == .multipleCopies([xcode, beta].sorted()))
+        #expect(availability == .multipleCopies(facts.running.sorted { $0.path < $1.path }))
+        #expect(availability.candidates.map(\.path) == [beta, xcode].sorted())
         #expect(availability.failureKind == .multipleCopies)
         #expect(!availability.canControl)
     }
@@ -190,7 +191,7 @@ struct DeviceHubAvailabilityTests {
         #expect(preferred.canControl)
         let unselected = DeviceHubAvailability.resolve(
             host: FakeDeviceHubHost(facts), developerDirectory: "/Applications/Other.app/Contents/Developer")
-        #expect(unselected == .multipleCopies([beta, xcode].sorted()))
+        #expect(unselected == .multipleCopies([beta, xcode].sorted().map { DeviceHubApp(path: $0, version: "27.3") }))
         facts.installed = [beta]
         #expect(
             DeviceHubAvailability.resolve(host: FakeDeviceHubHost(facts), developerDirectory: nil)

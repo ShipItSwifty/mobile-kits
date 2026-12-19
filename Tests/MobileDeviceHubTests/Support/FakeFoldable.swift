@@ -124,6 +124,8 @@ final class FakeDeviceHubControl: DeviceHubControlling {
         var failPress: (number: Int, error: DeviceHubError)?
         var availabilityCalls = 0
         var sessions = 0
+        /// The copies callers chose, in order.
+        var chosen: [String?] = []
     }
 
     let device: FakeFoldable
@@ -141,6 +143,11 @@ final class FakeDeviceHubControl: DeviceHubControlling {
             $0.availabilityCalls += 1
             return $0.availability
         }
+    }
+
+    func choosing(application: String?) -> any DeviceHubControlling {
+        state.withLock { $0.chosen.append(application) }
+        return self
     }
 
     func withPoseControls<T: Sendable>(

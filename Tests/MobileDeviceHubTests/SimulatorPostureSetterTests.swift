@@ -109,7 +109,11 @@ struct SimulatorPostureSetterTests {
             (.accessibilityNotGranted(hostApp: "ExampleTerminal"), "accessibility_not_granted"),
             (.noDesktopSession, "desktop_session_missing"),
             (.notInstalled, "device_hub_not_running"),
-            (.multipleCopies(["/a/DeviceHub.app", "/b/DeviceHub.app"]), "device_hub_multiple_copies"),
+            (
+                .multipleCopies([DeviceHubApp(path: "/a/DeviceHub.app"), DeviceHubApp(path: "/b/DeviceHub.app")]),
+                "device_hub_multiple_copies"
+            ),
+            (.chosenCopyInvalid(path: "/a/Other.app", reason: "not a Device Hub"), "device_hub_not_running"),
             (.unsupportedHost, "unsupported_host"),
         ]
         for (availability, kind) in cases {

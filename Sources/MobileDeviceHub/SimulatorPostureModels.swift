@@ -111,6 +111,12 @@ public struct SimulatorPostureChangeFailure: Error, Sendable, Equatable, Localiz
         self.session = session
     }
 
+    /// The Device Hub copies to choose between when the failure is `device_hub_multiple_copies`;
+    /// pass one's path as the chosen copy and run again. Empty for other failures.
+    public var deviceHubCandidates: [DeviceHubApp] {
+        deviceHubError?.candidates ?? []
+    }
+
     public var errorDescription: String? {
         switch kind {
         case .deviceHub:

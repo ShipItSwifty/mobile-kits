@@ -18,6 +18,10 @@ protocol DeviceHubHost: Sendable {
     func selectedDeveloperDirectory() async -> String?
     /// The bundle version of the app at `path`.
     func version(ofAppAt path: String) -> String?
+    /// Whether anything exists at `path`.
+    func fileExists(atPath path: String) -> Bool
+    /// The bundle identifier of the app at `path`, or `nil` when it is not a readable bundle.
+    func bundleIdentifier(ofAppAt path: String) -> String?
     /// Starts the app at `path` in the background, without bringing it to the front.
     func launch(appAt path: String) async throws
 }
@@ -29,13 +33,20 @@ extension DeviceHubAvailability {
     /// One running copy is used. Several running copies, or none running and several installed
     /// with none inside the Xcode `developerDirectory` belongs to, are reported rather than guessed
     /// between. With none running, the copy inside the selected Xcode is preferred.
-    static func resolve(host: any DeviceHubHost, developerDirectory: String?) -> DeviceHubAvailability {
+    ///
+    /// A `chosen` copy replaces that pick. It must be a Device Hub bundle. It is used when it is
+    /// running, even beside other copies, because the session talks to that one process only; it is
+    /// started when no copy runs; and it is reported, not started, when another copy runs instead.
+    static func resolve(host: any DeviceHubHost, developerDirectory: String?, chosen: String? = nil) -> DeviceHubAvailability {
         guard host.isSupported else { return .unsupportedHost }
         guard host.hasDesktopSession() else { return .noDesktopSession }
         guard host.isAccessibilityTrusted() else { return .accessibilityNotGranted(hostApp: host.accessibilityHostName()) }
-        let running = host.runningCopies()
+        let running = host.runningCopies().sorted { $0.path < $1.path }
+        if let chosen {
+            return resolveChosen(standardized(chosen), host: host, running: running)
+        }
         if running.count == 1, let app = running.first { return .running(app) }
-        if running.count > 1 { return .multipleCopies(running.map(\.path).sorted()) }
+        if running.count > 1 { return .multipleCopies(running) }
         let installed = Array(Set(host.installedCopies().map(standardized))).sorted()
         if let developerDirectory {
             let xcode = standardized((developerDirectory as NSString).deletingLastPathComponent) + "/"
@@ -46,10 +57,23 @@ extension DeviceHubAvailability {
         if installed.count == 1, let only = installed.first {
             return .launchable(DeviceHubApp(path: only, version: host.version(ofAppAt: only)))
         }
-        return installed.isEmpty ? .notInstalled : .multipleCopies(installed)
+        if installed.isEmpty { return .notInstalled }
+        return .multipleCopies(installed.map { DeviceHubApp(path: $0, version: host.version(ofAppAt: $0)) })
     }
 
-    private static func standardized(_ path: String) -> String {
+    private static func resolveChosen(_ path: String, host: any DeviceHubHost, running: [DeviceHubApp]) -> DeviceHubAvailability {
+        guard host.fileExists(atPath: path) else { return .chosenCopyInvalid(path: path, reason: "nothing is at this path") }
+        let identifier = host.bundleIdentifier(ofAppAt: path)
+        guard identifier == DeviceHubController.bundleIdentifier else {
+            let found = identifier.map { "its bundle identifier is \($0)" } ?? "it is not an app bundle"
+            return .chosenCopyInvalid(path: path, reason: "\(found), not \(DeviceHubController.bundleIdentifier)")
+        }
+        if let app = running.first(where: { standardized($0.path) == path }) { return .running(app) }
+        let chosen = DeviceHubApp(path: path, version: host.version(ofAppAt: path))
+        return running.isEmpty ? .launchable(chosen) : .chosenCopyNotRunning(chosen: chosen, running: running)
+    }
+
+    static func standardized(_ path: String) -> String {
         let trimmed = (path as NSString).standardizingPath
         return trimmed.hasSuffix("/") && trimmed.count > 1 ? String(trimmed.dropLast()) : trimmed
     }

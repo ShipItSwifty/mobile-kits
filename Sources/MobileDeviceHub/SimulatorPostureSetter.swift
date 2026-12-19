@@ -78,28 +78,42 @@ public struct SimulatorPostureSetter: Sendable {
 
     /// Creates a setter for this Mac that runs `simctl` and `devicectl` in `shell`.
     ///
-    /// - Parameter lockDirectory: The Device Hub host lock's directory; see ``DeviceHubLock``.
-    public init(shell: ShellContext = .init(), lockDirectory: URL = DeviceHubLock.defaultDirectory()) {
+    /// - Parameters:
+    ///   - shell: Runs `simctl` and `devicectl`.
+    ///   - lockDirectory: The Device Hub host lock's directory; see ``DeviceHubLock``.
+    ///   - deviceHubApplication: The path of the Device Hub copy to use, for example one a
+    ///     `device_hub_multiple_copies` failure listed in
+    ///     ``SimulatorPostureChangeFailure/deviceHubCandidates``. `nil` picks automatically.
+    public init(
+        shell: ShellContext = .init(), lockDirectory: URL = DeviceHubLock.defaultDirectory(), deviceHubApplication: String? = nil
+    ) {
         self.init(
             reader: SimulatorPostureReader(shell: shell),
-            deviceHub: DeviceHubController.system(lockDirectory: lockDirectory),
+            deviceHub: DeviceHubController.system(lockDirectory: lockDirectory, application: deviceHubApplication),
             simulators: SimulatorManager(shell: shell),
             clock: .system)
     }
 
     /// Folds the booted simulator `udid` into `posture` and verifies it.
     ///
-    /// - Parameter timeout: The overall budget; the selection restore runs on its own short budget
-    ///   after it.
+    /// - Parameters:
+    ///   - posture: The posture to reach.
+    ///   - udid: The booted simulator.
+    ///   - timeout: The overall budget; the selection restore runs on its own short budget after it.
+    ///   - deviceHubApplication: The path of the Device Hub copy to use for this call, replacing the
+    ///     setter's own choice; for example one of the
+    ///     ``SimulatorPostureChangeFailure/deviceHubCandidates`` an earlier call listed. `nil` keeps
+    ///     the setter's choice.
     /// - Throws: ``SimulatorPostureChangeFailure`` when the posture was not reached or Device Hub
     ///   could not be used; `FoldPostureReadError.singleDisplay` for a simulator with one display;
     ///   `MobileKitError.notFound` or `.invalidRequest` for a simulator that does not exist or is
     ///   not booted; `CancellationError`.
     public func setPosture(
-        _ posture: FoldPosture, of udid: String, timeout: Duration = defaultTimeout
+        _ posture: FoldPosture, of udid: String, timeout: Duration = defaultTimeout, deviceHubApplication: String? = nil
     ) async throws
         -> SimulatorPostureChange
     {
+        let deviceHub = deviceHubApplication.map { self.deviceHub.choosing(application: $0) } ?? self.deviceHub
         let deadline = clock.now().addingTimeInterval(timeout.timeInterval)
         let metadata: Logger.Metadata = ["device": "\(udid)", "state": "\(posture.rawValue)"]
         logger.info("Setting simulator posture", metadata: metadata)
@@ -111,7 +125,7 @@ public struct SimulatorPostureSetter: Sendable {
                 return SimulatorPostureChange(
                     posture: posture, changed: false, before: before, observation: before, recovery: .none, session: nil)
             }
-            return try await repairAlreadyClosed(target, twins: twins, before: before, deadline: deadline)
+            return try await repairAlreadyClosed(target, twins: twins, before: before, deviceHub: deviceHub, deadline: deadline)
         }
         let availability = await deviceHub.availability()
         guard availability.canControl else {
@@ -189,7 +203,7 @@ public struct SimulatorPostureSetter: Sendable {
     /// A closed simulator whose display is stale: repair it when Device Hub can be used, and succeed
     /// either way unless a repair left the device in another posture.
     private func repairAlreadyClosed(
-        _ target: DeviceHubTarget, twins: Int, before: FoldPostureObservation, deadline: Date
+        _ target: DeviceHubTarget, twins: Int, before: FoldPostureObservation, deviceHub: any DeviceHubControlling, deadline: Date
     ) async throws -> SimulatorPostureChange {
         let unrepaired = SimulatorPostureChange(
             posture: .closed, changed: false, before: before, observation: before, recovery: .notAttempted, session: nil)
