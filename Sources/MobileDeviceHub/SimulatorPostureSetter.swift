@@ -19,7 +19,7 @@ extension SimulatorManager: SimulatorListing {}
 /// The steps: read the posture; if it is already the requested one, touch nothing. Otherwise check
 /// Device Hub can be used and that no other booted simulator shares the target's name (the window
 /// title is what ties the buttons to a device), press, and read the hinge back for up to
-/// ``Timing/readBack``; if it settled elsewhere or could not be read, press once more and read
+/// eight seconds; if it settled elsewhere or could not be read, press once more and read
 /// again. A repeated press on the pose the device is in does nothing, so this cannot overshoot.
 ///
 /// After closing, if the hinge says closed but the display read still names the inner display on
@@ -92,7 +92,7 @@ public struct SimulatorPostureSetter: Sendable {
     /// - Parameter timeout: The overall budget; the selection restore runs on its own short budget
     ///   after it.
     /// - Throws: ``SimulatorPostureChangeFailure`` when the posture was not reached or Device Hub
-    ///   could not be used; ``FoldPostureReadError/singleDisplay`` for a simulator with one display;
+    ///   could not be used; `FoldPostureReadError.singleDisplay` for a simulator with one display;
     ///   `MobileKitError.notFound` or `.invalidRequest` for a simulator that does not exist or is
     ///   not booted; `CancellationError`.
     public func setPosture(

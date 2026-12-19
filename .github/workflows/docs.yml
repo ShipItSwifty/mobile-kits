@@ -35,7 +35,7 @@ jobs:
           swift package --allow-writing-to-directory ./docs-output \
             generate-documentation \
             --enable-experimental-combined-documentation \
-            --target MobileCore --target MobileDevices --target MobileBuild --target MobileTesting --target MobileProject\
+            --target MobileCore --target MobileDevices --target MobileDeviceHub --target MobileBuild --target MobileTesting --target MobileProject\
             --disable-indexing \
             --transform-for-static-hosting \
             --hosting-base-path mobile-kits \

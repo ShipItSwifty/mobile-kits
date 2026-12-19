@@ -20,12 +20,15 @@ outcomes; it never decides exit codes, prompts, or user-facing remediation.
 | Product | Holds |
 | --- | --- |
 | `MobileCore` | Platforms, frameworks, backends, `MobileKitError`, `ToolRunner`, `Poller`, `JSONValue` |
-| `MobileDevices` | Simulators, Android devices and emulators, physical iOS devices, `DeviceClaimStore`, JDK/Xcode discovery |
+| `MobileDevices` | Simulators, Android devices and emulators, physical iOS devices, `DeviceClaimStore`, JDK/Xcode discovery, foldable posture reads |
+| `MobileDeviceHub` | Device Hub's pose buttons through macOS Accessibility (`DeviceHubController`), setting a foldable simulator's posture (`SimulatorPostureSetter`) |
 | `MobileBuild` | Xcode, Gradle, Flutter, React Native, KMP, SwiftPM, Bazel builders; project generation; signing inspection |
 | `MobileTesting` | Native result model and parsers; Xcode, Gradle, SwiftPM, Flutter, Jest, Bazel test runners |
 | `MobileProject` | Read-only repository inspection; SwiftSyntax UI-test harness discovery |
 
-SwiftSyntax is a dependency of `MobileProject` only.
+SwiftSyntax is a dependency of `MobileProject` only. AppKit and Accessibility are used by
+`MobileDeviceHub` only, inside `#if os(macOS)`; everything else in it is written against protocols
+so its tests run on Linux with fakes and never touch a real Device Hub.
 
 ## Commands
 

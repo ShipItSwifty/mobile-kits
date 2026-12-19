@@ -23,7 +23,7 @@ public struct SimulatorPostureChange: Sendable, Equatable {
     /// The read taken before anything was pressed.
     public let before: FoldPostureObservation
     /// The read that verified ``posture``, with the display evidence and
-    /// ``FoldPostureObservation/activeDisplayStale``.
+    /// `activeDisplayStale`.
     public let observation: FoldPostureObservation
     /// What was done about a stale display after closing.
     public let recovery: StaleDisplayRecovery

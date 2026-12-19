@@ -80,7 +80,7 @@ extension SimulatorPostureSetter {
             "Pressed", metadata: ["device": "\(udid)", "attempts": "\(report.attempts)", "confirmed": "\(report.confirmedByAccessibility)"])
     }
 
-    /// Reads the hinge until it names `posture`, for at most ``Timing/readBack`` and never past
+    /// Reads the hinge until it names `posture`, for at most `Timing.readBack` and never past
     /// `deadline`. Returns the last read.
     private func readBack(_ udid: String, until posture: FoldPosture, deadline: Date) async throws -> FoldPostureObservation {
         let roundDeadline = min(clock.now().addingTimeInterval(timing.readBack.timeInterval), deadline)

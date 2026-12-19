@@ -14,6 +14,14 @@ device may be reused. See <doc:ClaimingDevices>, <doc:DeviceClaimFormat>, and
 - ``PhysicalIOSDeviceManager``
 - ``PhysicalIOSDevice``
 
+### Foldable posture
+
+- ``SimulatorPostureReader``
+- ``FoldPosture``
+- ``FoldPostureObservation``
+- ``SimulatorHingeLog``
+- ``FoldDisplayPosture``
+
 ### Android devices
 
 - ``AndroidDeviceManager``
