@@ -15,13 +15,14 @@ let package = Package(
     products: [
         .library(name: "MobileCore", targets: ["MobileCore"]),
         .library(name: "MobileDevices", targets: ["MobileDevices"]),
+        .library(name: "MobileDeviceHub", targets: ["MobileDeviceHub"]),
         .library(name: "MobileBuild", targets: ["MobileBuild"]),
         .library(name: "MobileTesting", targets: ["MobileTesting"]),
         .library(name: "MobileProject", targets: ["MobileProject"]),
     ],
     dependencies: [
         .package(url: "https://github.com/maniramezan/SwiftyShell.git", from: "0.7.0"),
-        .package(url: "https://github.com/ShipItSwifty/cli-wrappers.git", .upToNextMinor(from: "0.2.0")),
+        .package(url: "https://github.com/ShipItSwifty/cli-wrappers.git", branch: "main"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.16.1"),
         // Swift source inspection, used only by MobileProject.
         .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "604.0.0"),
@@ -39,6 +40,11 @@ let package = Package(
                 wrapper("XcrunKit"), wrapper("DeviceCtlKit"), wrapper("IProxyKit"), wrapper("XcodeBuildKit"),
                 wrapper("AdbKit"), wrapper("EmulatorKit"), wrapper("AVDManagerKit"),
             ]
+        ),
+        /// Device Hub's controls through macOS Accessibility, and setting a foldable simulator's posture with them.
+        .target(
+            name: "MobileDeviceHub",
+            dependencies: ["MobileCore", "MobileDevices", swiftyShell, logging, wrapper("XcodeBuildKit")]
         ),
         /// Building, archiving, exporting, and signing apps across build systems.
         .target(
@@ -73,6 +79,10 @@ let package = Package(
             name: "MobileDevicesTests",
             dependencies: ["MobileDevices", swiftyShell, .product(name: "TestCommons", package: "SwiftTestCommons")],
             resources: [.copy("Fixtures")]
+        ),
+        .testTarget(
+            name: "MobileDeviceHubTests",
+            dependencies: ["MobileDeviceHub", "MobileDevices", "MobileCore", .product(name: "TestCommons", package: "SwiftTestCommons")]
         ),
         .testTarget(
             name: "MobileBuildTests",
