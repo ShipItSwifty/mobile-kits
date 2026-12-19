@@ -1,0 +1,118 @@
+{
+  "info": {
+    "commandType": "devicectl.device.info.displays",
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "699.4"
+  },
+  "result": {
+    "backlightState": "activeOn",
+    "displays": [
+      {
+        "active": false,
+        "backlightState": "off",
+        "bounds": [
+          [
+            0,
+            0
+          ],
+          [
+            1398,
+            2034
+          ]
+        ],
+        "chromeIdentifier": "com.apple.dt.devicekit.chrome.phone15",
+        "currentOrientation": "rot0",
+        "displayId": 1,
+        "framebufferMaskIdentifier": "00000000-0000-0000-0000-000000000001",
+        "name": "LCD",
+        "nativeOrientation": "rot0",
+        "nativeSize": [
+          1398,
+          2034
+        ],
+        "physicalSize": [
+          3.039130449295044,
+          4.421739101409912
+        ],
+        "pointScale": 3,
+        "primary": true,
+        "type": {
+          "integrated": {}
+        },
+        "uniqueId": "00000000-0000-0000-0000-000000000002"
+      },
+      {
+        "active": true,
+        "backlightState": "activeOn",
+        "bounds": [
+          [
+            0,
+            0
+          ],
+          [
+            2007,
+            2853
+          ]
+        ],
+        "chromeIdentifier": "com.apple.dt.devicekit.chrome.phone14",
+        "currentOrientation": "rot90",
+        "displayId": 3,
+        "framebufferMaskIdentifier": "00000000-0000-0000-0000-000000000003",
+        "name": "LCD-1",
+        "nativeOrientation": "rot0",
+        "nativeSize": [
+          2007,
+          2853
+        ],
+        "physicalSize": [
+          4.363043308258057,
+          6.202173709869385
+        ],
+        "pointScale": 3,
+        "primary": false,
+        "type": {
+          "integrated": {}
+        },
+        "uniqueId": "00000000-0000-0000-0000-000000000004"
+      },
+      {
+        "active": false,
+        "backlightState": "off",
+        "bounds": [
+          [
+            0,
+            0
+          ],
+          [
+            7680,
+            4320
+          ]
+        ],
+        "currentOrientation": "rot0",
+        "displayId": 5,
+        "name": "Resizable",
+        "nativeOrientation": "rot0",
+        "nativeSize": [
+          7680,
+          4320
+        ],
+        "physicalSize": [
+          64,
+          36
+        ],
+        "pointScale": 3,
+        "primary": false,
+        "type": {
+          "virtual": {}
+        },
+        "uniqueId": "00000000-0000-0000-0000-000000000005"
+      }
+    ],
+    "orientation": {
+      "currentDeviceNonFlatOrientation": "landscapeRight",
+      "currentDeviceOrientation": "landscapeRight",
+      "currentDeviceOrientationLocked": false
+    }
+  }
+}

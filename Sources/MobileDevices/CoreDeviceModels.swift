@@ -137,6 +137,29 @@ public struct CoreDeviceOrientationState: Sendable, Equatable {
     }
 }
 
+/// What kind of display devicectl reports, from the single key of a display's `type` object.
+public enum CoreDeviceDisplayKind: Sendable, Equatable, Hashable {
+    /// `{"integrated": {}}`: a panel built into the device. A foldable has two.
+    case integrated
+    /// `{"external": …}`: a connected external display.
+    case external
+    /// `{"virtual": {}}`: a display that exists only in software, such as the resizable display
+    /// some `devicectl` reads add to a simulator.
+    case virtual
+    /// Any other kind, by its key.
+    case other(String)
+
+    static func parse(_ type: JSONValue?) -> CoreDeviceDisplayKind? {
+        guard let key = type?.objectValue?.keys.sorted().first else { return nil }
+        switch key {
+        case "integrated": return .integrated
+        case "external": return .external
+        case "virtual": return .virtual
+        default: return .other(key)
+        }
+    }
+}
+
 /// A display from `devicectl device info displays`.
 public struct CoreDeviceDisplay: Sendable, Equatable {
     /// The id `--display-unique-id` and `--display` take.
@@ -151,6 +174,14 @@ public struct CoreDeviceDisplay: Sendable, Equatable {
     /// `rot0`, `rot90`, ….
     public var currentOrientation: String?
     public var backlightState: String?
+    /// Whether the display is the one content is laid out on; `nil` when devicectl omits the key,
+    /// as it does for a one-display device. Never read `nil` as `false`.
+    ///
+    /// On a foldable this names the display of the last layout the device published, which can
+    /// lag the hinge: a closed simulator can keep reporting its inner display active.
+    public var isActive: Bool?
+    /// Integrated, external, virtual, or another kind; `nil` when devicectl omits `type`.
+    public var kind: CoreDeviceDisplayKind?
     public var raw: JSONValue
 
     static func parse(_ entry: JSONValue) -> CoreDeviceDisplay? {
@@ -166,6 +197,8 @@ public struct CoreDeviceDisplay: Sendable, Equatable {
             pointScale: entry["pointScale"]?.numberValue,
             currentOrientation: entry["currentOrientation"]?.stringValue,
             backlightState: entry["backlightState"]?.stringValue,
+            isActive: entry["active"]?.boolValue,
+            kind: CoreDeviceDisplayKind.parse(entry["type"]),
             raw: entry
         )
     }
@@ -179,6 +212,12 @@ public struct CoreDeviceDisplays: Sendable, Equatable {
 
     /// The primary display, or the first when none is marked primary.
     public var primary: CoreDeviceDisplay? { displays.first(where: \.isPrimary) ?? displays.first }
+
+    /// The displays that report themselves active. A display that omits `active` is not included.
+    public var active: [CoreDeviceDisplay] { displays.filter { $0.isActive == true } }
+
+    /// The displays built into the device, in reported order; virtual and external ones are left out.
+    public var integrated: [CoreDeviceDisplay] { displays.filter { $0.kind == .integrated } }
 
     static func parse(_ result: JSONValue) -> CoreDeviceDisplays {
         CoreDeviceDisplays(
