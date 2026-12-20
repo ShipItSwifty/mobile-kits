@@ -165,7 +165,7 @@ public struct SwiftPMBuilder: Sendable {
             package
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
-            .build(product: product)
+            .build(subset: product.map(SwiftPMBuildSubset.product))
         let (log, duration) = try await runBuild(family, backend: .swiftPM, timeout: timeout)
         var artifacts: [BuildArtifact] = []
         if let product {
@@ -232,7 +232,8 @@ public struct SigningInspector: Sendable {
 
     /// The embedded entitlements.
     public func entitlements(of path: String) async throws -> [String: Any] {
-        let output = try await ToolRunner.run(Codesign(context: shell).entitlements(path, format: .xml), timeout: .seconds(60))
+        let output = try await ToolRunner.run(
+            Codesign(context: shell).display(path, entitlements: .standardOutput(format: .xml)), timeout: .seconds(60))
         guard !output.stdout.isEmpty else { return [:] }
         let plist = try PropertyListSerialization.propertyList(from: Data(output.stdout.utf8), format: nil)
         return plist as? [String: Any] ?? [:]

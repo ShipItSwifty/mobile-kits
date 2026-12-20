@@ -18,7 +18,7 @@ extension Flutter {
             self.init(context: context, executablePath: executable.path)
             return
         }
-        self.init(context: context, executablePath: flutterPath, prefix: [executable.path] + executable.prefix.dropLast())
+        self.init(context: context, executablePath: flutterPath, launcher: [executable.path] + executable.prefix.dropLast())
     }
 }
 

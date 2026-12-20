@@ -282,8 +282,10 @@ public struct XcodeBuilder: Sendable {
 
     /// `xcodebuild -exportArchive`, writing `options` to a temporary plist.
     ///
-    /// - Parameter additionalOptions: Passed through unchanged, e.g. `-allowProvisioningUpdates` and
-    ///   App Store Connect authentication-key options for automatic signing.
+    /// - Parameter additionalOptions: Passed through unchanged after the export arguments, e.g.
+    ///   `-allowProvisioningUpdates` and App Store Connect authentication-key options for automatic
+    ///   signing. `-scheme` and `-derivedDataPath`, which `xcodebuild -exportArchive` rejects, are
+    ///   left out.
     public func exportArchive(
         archivePath: String,
         exportPath: String,

@@ -199,8 +199,8 @@ struct TestRunnerTests {
         defer { try? scratch.remove() }
         let events = try Data(contentsOf: Self.fixtures.appending(path: "swift-testing-events/nested-suites.jsonl"))
         let executor = MockExecutor { command, _ in
-            let index = try #require(command.arguments.firstIndex(of: "--event-stream-output-path"))
-            try events.write(to: URL(fileURLWithPath: command.arguments[index + 1]))
+            let option = try #require(command.arguments.first { $0.hasPrefix("--event-stream-output-path=") })
+            try events.write(to: URL(fileURLWithPath: String(option.dropFirst("--event-stream-output-path=".count))))
             return ShellOutput(exitCode: 1)
         }
         let execution = try await SwiftPMTestRunner(shell: ShellContext(executor: executor))

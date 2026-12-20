@@ -465,7 +465,7 @@ public struct SwiftPMTestRunner: Sendable {
             .packagePath(packagePath)
             .scratchPath(scratchPath)
             .test(
-                parallel: true, numWorkers: workers, eventStreamOutputPath: events,
+                parallel: .enabled(workers: workers), eventStreamOutputPath: events,
                 xunitOutput: directory.appendingPathComponent("xctest.xml").path,
                 attachmentsPath: directory.appendingPathComponent("attachments").path, codeCoverage: coverage ? true : nil,
                 skipBuild: skipBuild, filter: filter.map { [$0] } ?? [], skip: skip.map { [$0] } ?? []
