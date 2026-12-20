@@ -127,7 +127,7 @@ public struct AndroidEmulatorManager: Sendable {
 
     /// AVD names (`emulator -list-avds`).
     public func listAVDs() async throws -> [String] {
-        let output = try await ToolRunner.run(Emulator(context: shell).list(), timeout: .seconds(30))
+        let output = try await ToolRunner.run(Emulator(context: shell).listAVDs(), timeout: .seconds(30))
         return output.stdout.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             // The emulator prints INFO/WARNING lines on some hosts before the names.
@@ -139,7 +139,7 @@ public struct AndroidEmulatorManager: Sendable {
         logger.info("Creating AVD", metadata: ["avd": "\(name)", "image": "\(systemImage)"])
         // avdmanager asks "Do you wish to create a custom hardware profile?"; answer no.
         let command = AVDManager(context: shell)
-            .createAVD(name: name, systemImage: systemImage, deviceProfile: deviceProfile, force: force)
+            .createAVD(name: name, package: systemImage, device: deviceProfile, force: force)
             .command()
             .stdin(.string("no\n"))
         try await ToolRunner.run(command.timeout(.seconds(120)), context: shell)
@@ -160,7 +160,7 @@ public struct AndroidEmulatorManager: Sendable {
     /// The AVD a running emulator was started from (`adb emu avd name`).
     public func avdName(ofSerial serial: String) async throws -> String? {
         let output = try await ToolRunner.capture(
-            Adb(context: shell).serial(serial).rawArguments(["emu", "avd", "name"]), timeout: .seconds(10))
+            Adb(context: shell).device(serial).emuAVDName(), timeout: .seconds(10))
         return output.stdout.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) }
             .flatMap { $0.isEmpty || $0 == "OK" ? nil : $0 }
     }
@@ -225,9 +225,11 @@ public struct AndroidEmulatorManager: Sendable {
             metadata: ["avd": "\(avd)", "port": "\(port)", "headless": "\(options.headless)", "attached": "\(options.attached)"])
         var emulator = Emulator(context: shell)
             .start(
-                avd: avd, headless: options.headless, gpu: options.gpu, snapshot: options.snapshot, wipeData: options.wipeData,
-                readOnly: options.readOnly, port: port, additionalArguments: options.additionalArguments
+                avd: avd, noWindow: options.headless, noAudio: options.headless, noBootAnim: options.headless,
+                gpu: options.gpu.map(EmulatorGPU.init), snapshot: options.snapshot, wipeData: options.wipeData,
+                readOnly: options.readOnly, port: port
             )
+            .trailingArguments(options.additionalArguments)
         let argv = [emulator.command().executableName] + emulator.command().arguments
         if options.attached {
             do {
@@ -288,7 +290,7 @@ public struct AndroidEmulatorManager: Sendable {
     /// group if it does not exit.
     public func stop(_ instance: EmulatorInstance, grace: Duration = .seconds(20)) async {
         logger.info("Stopping emulator", metadata: ["serial": "\(instance.serial)"])
-        _ = try? await ToolRunner.capture(Adb(context: shell).serial(instance.serial).emuKill(), timeout: .seconds(15))
+        _ = try? await ToolRunner.capture(Adb(context: shell).device(instance.serial).emuKill(), timeout: .seconds(15))
         if let process = instance.process {
             _ = await process.teardownAndWait()
             return

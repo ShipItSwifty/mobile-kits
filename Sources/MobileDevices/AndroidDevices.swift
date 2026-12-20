@@ -75,7 +75,7 @@ public struct AndroidDeviceManager: Sendable {
     }
 
     func adb(_ serial: String? = nil) -> Adb {
-        Adb(context: shell).serial(serial)
+        Adb(context: shell).device(serial)
     }
 
     // MARK: - Inventory
@@ -180,7 +180,7 @@ public struct AndroidDeviceManager: Sendable {
         logger.info("Installing APK", metadata: ["serial": "\(serial)"])
         try await ToolRunner.run(
             adb(serial).install(
-                apk: path, replace: replace, allowTestPackages: allowTestPackages, grantAllPermissions: grantPermissions),
+                path: path, replace: replace, allowTestPackages: allowTestPackages, grantAllPermissions: grantPermissions),
             timeout: .seconds(300)
         )
     }
@@ -197,7 +197,7 @@ public struct AndroidDeviceManager: Sendable {
     /// `applicationIdSuffix`).
     public func launchableActivity(package: String, on serial: String) async throws -> String {
         let output = try await ToolRunner.run(
-            adb(serial).rawArguments(Self.resolveLauncherArguments(package: package)), timeout: .seconds(30))
+            adb(serial).cmd("package", arguments: Self.launcherQuery(package: package)), timeout: .seconds(30))
         guard let component = Self.parseLauncherComponent(output.stdout, package: package) else {
             logger.error("No launchable activity", metadata: ["serial": "\(serial)", "package": "\(package)"])
             throw MobileKitError.notFound("No launchable activity for \(package) on \(serial)")
@@ -208,10 +208,14 @@ public struct AndroidDeviceManager: Sendable {
     /// `adb shell cmd package resolve-activity --brief` arguments selecting the LAUNCHER activity.
     /// Without the MAIN/LAUNCHER filter the query matches nothing useful, or the system resolver.
     public static func resolveLauncherArguments(package: String) -> [String] {
-        [
-            "shell", "cmd", "package", "resolve-activity", "--brief",
-            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", package,
-        ]
+        Adb().cmd("package", arguments: launcherQuery(package: package)).command().arguments
+    }
+
+    /// `resolve-activity --brief` with the MAIN/LAUNCHER intent limited to `package`.
+    static func launcherQuery(package: String) -> [String] {
+        let intent = AdbIntent(
+            action: "android.intent.action.MAIN", categories: ["android.intent.category.LAUNCHER"], package: package)
+        return ["resolve-activity", "--brief"] + intent.arguments
     }
 
     /// The `<package>/<class>` component in `resolve-activity --brief` output, or `nil` when
@@ -236,7 +240,9 @@ public struct AndroidDeviceManager: Sendable {
             component = try await launchableActivity(package: package, on: serial)
         }
         logger.info("Launching app", metadata: ["serial": "\(serial)", "package": "\(package)"])
-        try await ToolRunner.run(adb(serial).amStartActivity(component: component, extras: extras), timeout: .seconds(60))
+        let intent = AdbIntent(
+            component: component, extras: extras.sorted { $0.key < $1.key }.map { AdbIntentExtra.string($0.key, $0.value) })
+        try await ToolRunner.run(adb(serial).amStartActivity(intent), timeout: .seconds(60))
         logger.info("Launched app", metadata: ["serial": "\(serial)", "package": "\(package)"])
     }
 
@@ -254,35 +260,41 @@ public struct AndroidDeviceManager: Sendable {
         if forceStop {
             try await terminate(package: package, on: serial)
         }
-        let arguments = Self.amStartArguments(
+        let intent = Self.launchIntent(
             component: component, arguments: options.arguments, environment: options.environment, clearTop: options.clearTop)
-        try await ToolRunner.run(adb(serial).rawArguments(arguments), timeout: .seconds(60))
+        try await ToolRunner.run(adb(serial).amStartActivity(intent), timeout: .seconds(60))
         logger.info("Launched app", metadata: ["serial": "\(serial)", "package": "\(package)"])
     }
 
     /// `shell am start [--activity-clear-top] -n <component>` with `environment` as `--es KEY VALUE`
     /// extras (sorted by key; Android has no process environment for apps). One launch argument goes as
     /// `--es arg <value>`; several go as one `--esa args a,b,c`, because repeated `--es arg` extras
-    /// overwrite each other. Keys and values are single-quoted when needed: `adb shell` re-tokenizes the
-    /// command on the device.
+    /// overwrite each other; a comma inside an argument is escaped as `\,` so it stays one element.
+    /// Keys and values are single-quoted when needed: `adb shell` re-tokenizes the command on the device.
     public static func amStartArguments(
         component: String,
         arguments: [String] = [],
         environment: [String: String] = [:],
         clearTop: Bool = true
     ) -> [String] {
-        var command = ["shell", "am", "start"]
-        if clearTop { command.append("--activity-clear-top") }
-        command += ["-n", component]
-        for (key, value) in environment.sorted(by: { $0.key < $1.key }) {
-            command += ["--es", shellQuoted(key), shellQuoted(value)]
-        }
+        let intent = launchIntent(component: component, arguments: arguments, environment: environment, clearTop: clearTop)
+        return Adb().amStartActivity(intent).command().arguments
+    }
+
+    /// The intent ``amStartArguments(component:arguments:environment:clearTop:)`` starts.
+    static func launchIntent(
+        component: String,
+        arguments: [String],
+        environment: [String: String],
+        clearTop: Bool
+    ) -> AdbIntent {
+        var extras = environment.sorted { $0.key < $1.key }.map { AdbIntentExtra.string($0.key, $0.value) }
         switch arguments.count {
         case 0: break
-        case 1: command += ["--es", "arg", shellQuoted(arguments[0])]
-        default: command += ["--esa", "args", shellQuoted(arguments.joined(separator: ","))]
+        case 1: extras.append(.string("arg", arguments[0]))
+        default: extras.append(.stringArray("args", arguments))
         }
-        return command
+        return AdbIntent(component: component, flags: clearTop ? [.clearTop] : [], extras: extras)
     }
 
     /// `value` quoted for the device shell: left as is when it only has safe characters, otherwise
@@ -324,7 +336,7 @@ public struct AndroidDeviceManager: Sendable {
     public func recover(_ serial: String, timeout: Duration = .seconds(120)) async throws -> RecoveryReport {
         logger.warning("Recovering Android device", metadata: ["serial": "\(serial)"])
         var steps: [String] = []
-        _ = try? await ToolRunner.capture(adb(serial).rawArguments(["reconnect"]), timeout: .seconds(30))
+        _ = try? await ToolRunner.capture(adb(serial).reconnect(), timeout: .seconds(30))
         steps.append("reconnect")
         if await isResponsive(serial) {
             return RecoveryReport(steps: steps + ["responsive"], recovered: true)
