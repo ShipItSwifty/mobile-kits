@@ -96,7 +96,7 @@ struct AndroidRecordingShutdownTests {
             if command.arguments.contains("screenrecord") {
                 return ShellOutput(stderr: "encoder unavailable", exitCode: 1)
             }
-            return ShellOutput(exitCode: command.arguments.contains(where: { $0.hasPrefix("test -s") }) ? 1 : 0)
+            return ShellOutput(exitCode: command.arguments.dropFirst(3).starts(with: ["test", "-s"]) ? 1 : 0)
         }
         let devices = AndroidDeviceManager(shell: ShellContext(executor: executor), recordings: registry)
         await #expect(

@@ -8,7 +8,9 @@ public struct AndroidLaunchOptions: Sendable, Equatable {
     /// The activity to start: `.MainActivity`, `com.example.Main`, or a full `package/class`
     /// component. `nil` resolves the MAIN/LAUNCHER activity.
     public var activity: String?
-    /// Launch arguments. One goes as `--es arg <value>`, several as one `--esa args a,b,c`.
+    /// Launch arguments. One goes as `--es arg <value>`; several go as one `--es args <json>` string
+    /// extra holding a JSON array of strings, so commas and empty values arrive unchanged. See
+    /// ``AndroidDeviceManager/amStartArguments(component:arguments:environment:clearTop:)``.
     public var arguments: [String]
     /// Passed as `--es KEY VALUE` extras, sorted by key; Android apps have no process environment.
     public var environment: [String: String]
@@ -121,12 +123,12 @@ extension AndroidDeviceManager {
             try await ToolRunner.run(adb(serial).pull(remote: [remotePath], local: localPath), timeout: timeout)
         } catch {
             logger.error("Screenshot failed", metadata: ["serial": "\(serial)", "error": "\(error)"])
-            _ = try? await ToolRunner.capture(adb(serial).shell("rm -f \(remotePath)"), timeout: timeout)
+            _ = try? await ToolRunner.capture(adb(serial).removeFile(path: remotePath, force: true), timeout: timeout)
             try? FileManager.default.removeItem(atPath: localPath)
             throw error
         }
         defer { try? FileManager.default.removeItem(atPath: localPath) }
-        try await ToolRunner.run(adb(serial).shell("rm -f \(remotePath)"), timeout: timeout)
+        try await ToolRunner.run(adb(serial).removeFile(path: remotePath, force: true), timeout: timeout)
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: localPath))
             logger.info("Captured screenshot", metadata: ["serial": "\(serial)", "bytes": "\(data.count)"])
@@ -160,11 +162,11 @@ extension AndroidDeviceManager {
             let parent = (remotePath as NSString).deletingLastPathComponent
             _ = try await Poller(timeout: readinessTimeout, interval: .milliseconds(100)).until("recording storage readiness") {
                 let result = try await ToolRunner.capture(
-                    adb(serial).shell("test -d \(Self.shellQuoted(parent.isEmpty ? "." : parent))"), timeout: .seconds(5))
+                    adb(serial).shell(.arguments(["test", "-d", parent.isEmpty ? "." : parent])), timeout: .seconds(5))
                 return result.exitCode == 0 ? true : nil
             }
             // A previous output must not make the readiness check succeed before this encoder starts.
-            try await ToolRunner.run(adb(serial).shell("rm -f \(Self.shellQuoted(remotePath))"), timeout: .seconds(10))
+            try await ToolRunner.run(adb(serial).removeFile(path: remotePath, force: true), timeout: .seconds(10))
             process = try await command.spawn(captureOutput: true, teardown: .interruptThenTerminate)
         } catch {
             await recordings.cancel(serial: serial)
@@ -179,7 +181,7 @@ extension AndroidDeviceManager {
             // point kills it without producing a movie, so return only once it has opened output.
             _ = try await Poller(timeout: readinessTimeout, interval: .milliseconds(100)).until("screen recording readiness") {
                 let result = try await ToolRunner.capture(
-                    adb(serial).shell("test -s \(Self.shellQuoted(remotePath))"), timeout: .seconds(5))
+                    adb(serial).shell(.arguments(["test", "-s", remotePath])), timeout: .seconds(5))
                 return result.exitCode == 0 ? true : nil
             }
         } catch {

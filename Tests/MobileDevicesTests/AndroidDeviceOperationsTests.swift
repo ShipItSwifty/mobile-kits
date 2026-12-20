@@ -35,24 +35,28 @@ struct AndroidDeviceOperationsTests {
             ])
     }
 
-    @Test("am start: several arguments become one --esa array")
+    @Test("am start: several arguments become one --es args JSON array")
     func amStartMultipleArguments() {
         let arguments = AndroidDeviceManager.amStartArguments(component: "p/.A", arguments: ["a", "b", "c"])
-        #expect(arguments == ["shell", "am", "start", "--activity-clear-top", "-n", "p/.A", "--esa", "args", "a,b,c"])
+        #expect(arguments == ["shell", "am", "start", "--activity-clear-top", "-n", "p/.A", "--es", "args", #"'["a","b","c"]'"#])
+    }
+
+    @Test("am start: the JSON array keeps commas, empty values, quotes, backslashes, and control characters")
+    func amStartArgumentsSurviveAsJSON() throws {
+        let values = ["-flag", "a,b", "", "it's", #"say "hi""#, #"back\slash\"#, "line\nbreak\u{1}"]
+        let arguments = AndroidDeviceManager.amStartArguments(component: "p/.A", arguments: values, clearTop: false)
+        #expect(Array(arguments.prefix(7)) == ["shell", "am", "start", "-n", "p/.A", "--es", "args"])
+        let json = AndroidDeviceManager.jsonArray(values)
+        #expect(json == #"["-flag","a,b","","it's","say \"hi\"","back\\slash\\","line\nbreak\u0001"]"#)
+        #expect(arguments.last == "'" + json.replacingOccurrences(of: "'", with: #"'\''"#) + "'")
+        let decoded = try JSONDecoder().decode([String].self, from: Data(json.utf8))
+        #expect(decoded == values)
     }
 
     @Test("am start: clearTop can be disabled and no extras are added without input")
     func amStartPlain() {
         #expect(
             AndroidDeviceManager.amStartArguments(component: "p/.A", clearTop: false) == ["shell", "am", "start", "-n", "p/.A"])
-    }
-
-    @Test("shellQuoted leaves safe values alone and escapes the rest")
-    func shellQuoting() {
-        #expect(AndroidDeviceManager.shellQuoted("abc-1.2:/x=y@z%+,") == "abc-1.2:/x=y@z%+,")
-        #expect(AndroidDeviceManager.shellQuoted("") == "''")
-        #expect(AndroidDeviceManager.shellQuoted("a b") == "'a b'")
-        #expect(AndroidDeviceManager.shellQuoted("a;b$c") == "'a;b$c'")
     }
 
     // MARK: - Launcher resolution
@@ -79,7 +83,7 @@ struct AndroidDeviceOperationsTests {
             recordedArguments(executor) == [
                 [
                     "-s", "S", "shell", "cmd", "package", "resolve-activity", "--brief",
-                    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "com.example",
+                    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", "com.example",
                 ]
             ])
     }
@@ -232,17 +236,19 @@ struct AndroidDeviceOperationsTests {
         let remote = recorded[0][5]
         #expect(remote.hasPrefix("/sdcard/") && remote.hasSuffix(".png"))
         #expect(recorded[1].prefix(4) == ["-s", "S", "pull", remote])
-        #expect(recorded[2] == ["-s", "S", "shell", "rm -f \(remote)"])
+        #expect(recorded[2] == ["-s", "S", "shell", "rm", "-f", "--", remote])
         #expect(!FileManager.default.fileExists(atPath: recorded[1][4]))
     }
 
     @Test("Screenshot cleans up the remote file when the pull fails")
-    func screenshotPullFailure() async {
+    func screenshotPullFailure() async throws {
         let executor = MockExecutor { command, _ in
             ShellOutput(stderr: "boom", exitCode: command.arguments.contains("pull") ? 1 : 0)
         }
         await #expect(throws: MobileKitError.self) { try await manager(executor).screenshot(on: "S") }
-        #expect(recordedArguments(executor).last?.last?.hasPrefix("rm -f /sdcard/") == true)
+        let cleanup = try #require(recordedArguments(executor).last)
+        #expect(cleanup.dropLast() == ["-s", "S", "shell", "rm", "-f", "--"])
+        #expect(cleanup.last?.hasPrefix("/sdcard/") == true)
     }
 
     // MARK: - Recording
@@ -256,10 +262,10 @@ struct AndroidDeviceOperationsTests {
         try await manager.startRecording(on: "S", remotePath: "/sdcard/a.mp4")
         #expect(
             recordedArguments(executor) == [
-                ["-s", "S", "shell", "test -d /sdcard"],
-                ["-s", "S", "shell", "rm -f /sdcard/a.mp4"],
+                ["-s", "S", "shell", "test", "-d", "/sdcard"],
+                ["-s", "S", "shell", "rm", "-f", "--", "/sdcard/a.mp4"],
                 ["-s", "S", "shell", "screenrecord", "/sdcard/a.mp4"],
-                ["-s", "S", "shell", "test -s /sdcard/a.mp4"],
+                ["-s", "S", "shell", "test", "-s", "/sdcard/a.mp4"],
             ])
         #expect(await manager.isRecording(on: "S"))
 
@@ -275,7 +281,7 @@ struct AndroidDeviceOperationsTests {
         #expect(!(await manager.isRecording(on: "S")))
         #expect(await manager.isRecording(on: "T"))
         // Signal the device encoder so it finalizes its MP4 before the adb client exits.
-        #expect(recordedArguments(executor).contains(["-s", "S", "shell", "pkill", "-INT", "screenrecord"]))
+        #expect(recordedArguments(executor).contains(["-s", "S", "shell", "pkill", "-l", "INT", "--", "screenrecord"]))
 
         // After the stop a new recording is allowed again.
         try await manager.startRecording(on: "S", remotePath: "/sdcard/d.mp4")
@@ -283,11 +289,40 @@ struct AndroidDeviceOperationsTests {
         try await manager.stopRecording(on: "T")
     }
 
-    @Test("Stopping an untracked recording falls back to pkill -INT screenrecord")
+    @Test("Stopping an untracked recording falls back to pkill -l INT screenrecord")
     func stopUntracked() async throws {
         let executor = MockExecutor(exitCode: 0)
         try await manager(executor).stopRecording(on: "S")
-        #expect(recordedArguments(executor) == [["-s", "S", "shell", "pkill", "-INT", "screenrecord"]])
+        #expect(recordedArguments(executor) == [["-s", "S", "shell", "pkill", "-l", "INT", "--", "screenrecord"]])
+    }
+
+    @Test("Recording paths reach the device shell as one quoted word each")
+    func recordingQuotesPaths() async throws {
+        let executor = MockExecutor(exitCode: 0)
+        let manager = manager(executor)
+        try await manager.startRecording(on: "S", remotePath: "/sdcard/my dir/it's; rm -rf x.mp4")
+        try await manager.stopRecording(on: "S")
+        let quoted = #"'/sdcard/my dir/it'\''s; rm -rf x.mp4'"#
+        #expect(
+            Array(recordedArguments(executor).prefix(4)) == [
+                ["-s", "S", "shell", "test", "-d", "'/sdcard/my dir'"],
+                ["-s", "S", "shell", "rm", "-f", "--", quoted],
+                ["-s", "S", "shell", "screenrecord", quoted],
+                ["-s", "S", "shell", "test", "-s", quoted],
+            ])
+    }
+
+    @Test("Clearing app data and probing responsiveness use typed shell commands")
+    func clearDataAndResponsiveness() async throws {
+        let executor = MockExecutor(stdout: "ok\n")
+        let manager = manager(executor)
+        try await manager.clearData(package: "com.example", on: "S")
+        #expect(await manager.isResponsive("S"))
+        #expect(
+            recordedArguments(executor) == [
+                ["-s", "S", "shell", "pm", "clear", "com.example"],
+                ["-s", "S", "shell", "echo", "ok"],
+            ])
     }
 
     @Test("A failed spawn releases the reservation")
