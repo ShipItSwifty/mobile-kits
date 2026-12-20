@@ -61,15 +61,21 @@ public enum ToolRunner {
         }
     }
 
+    /// The ``MobileKitError/commandFailed(command:exitCode:output:)`` for a run of `argv` that
+    /// exited non-zero with `output`.
+    package static func commandFailed(argv: [String], output: ShellOutput) -> MobileKitError {
+        let text = [output.stderr, output.stdout]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        return MobileKitError.commandFailed(command: argv, exitCode: output.exitCode, output: text)
+    }
+
     /// Maps a SwiftyShell error to a ``MobileKitError``.
     public static func map(_ error: ShellError, argv: [String]) -> Error {
         switch error {
         case .exitFailure(_, let output):
-            let text = [output.stderr, output.stdout]
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-            return MobileKitError.commandFailed(command: argv, exitCode: output.exitCode, output: text)
+            return commandFailed(argv: argv, output: output)
         case .timeout(_, let duration, _):
             let components = duration.components
             return MobileKitError.timedOut(
