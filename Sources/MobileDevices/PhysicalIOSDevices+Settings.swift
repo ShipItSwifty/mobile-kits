@@ -13,7 +13,7 @@ extension PhysicalIOSDeviceManager {
     public func setAppearance(_ settings: CoreDeviceAppearanceSettings, on udid: String) async throws {
         logger.info("Setting device appearance", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).appearance(settings, device: udid), operation: "settings.appearance", device: udid)
+            DeviceCtl(context: shell).appearance(device: udid, settings), operation: "settings.appearance", device: udid)
         logger.info("Set device appearance", metadata: ["udid": "\(udid)"])
     }
 
@@ -28,7 +28,7 @@ extension PhysicalIOSDeviceManager {
     public func setAudio(output: String? = nil, input: String? = nil, volume: Int? = nil, on udid: String) async throws {
         logger.info("Setting device audio", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).audio(device: udid, output: output, input: input, volume: volume),
+            DeviceCtl(context: shell).audio(device: udid, outputDevice: output, inputDevice: input, volume: volume),
             operation: "settings.audio", device: udid)
         logger.info("Set device audio", metadata: ["udid": "\(udid)"])
     }
@@ -40,7 +40,7 @@ extension PhysicalIOSDeviceManager {
     public func biometrics(_ action: CoreDeviceBiometricsAction = .query, on udid: String) async throws -> [CoreDeviceBiometric] {
         logger.info("Running device biometrics settings", metadata: ["udid": "\(udid)"])
         let response = try await perform(
-            DeviceCtl(context: shell).biometrics(action, device: udid), operation: "settings.biometrics", device: udid)
+            DeviceCtl(context: shell).biometrics(device: udid, action), operation: "settings.biometrics", device: udid)
         return CoreDeviceBiometric.parse(response.result)
     }
 
@@ -49,7 +49,7 @@ extension PhysicalIOSDeviceManager {
     public func setStandby(_ action: CoreDeviceStandbyAction, duration: Double? = nil, on udid: String) async throws {
         logger.info("Setting device StandBy", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).standby(action, device: udid, duration: duration),
+            DeviceCtl(context: shell).standby(device: udid, action, duration: duration),
             operation: "settings.standby", device: udid, timeout: .seconds((duration ?? 0).rounded(.up) + 60))
         logger.info("Set device StandBy", metadata: ["udid": "\(udid)"])
     }
@@ -58,7 +58,7 @@ extension PhysicalIOSDeviceManager {
     public func setVoiceOver(enabled: Bool, on udid: String) async throws {
         logger.info("Setting device VoiceOver", metadata: ["udid": "\(udid)", "enabled": "\(enabled)"])
         try await perform(
-            DeviceCtl(context: shell).voiceOver(enabled: enabled, device: udid), operation: "settings.voiceover", device: udid)
+            DeviceCtl(context: shell).voiceOver(device: udid, enabled: enabled), operation: "settings.voiceover", device: udid)
         logger.info("Set device VoiceOver", metadata: ["udid": "\(udid)"])
     }
 
@@ -78,14 +78,14 @@ extension PhysicalIOSDeviceManager {
     public func setOrientation(_ orientation: CoreDeviceOrientation, on udid: String) async throws {
         logger.info("Setting device orientation", metadata: ["udid": "\(udid)", "orientation": "\(orientation.rawValue)"])
         try await perform(
-            DeviceCtl(context: shell).setOrientation(orientation, device: udid), operation: "orientation.set", device: udid)
+            DeviceCtl(context: shell).setOrientation(device: udid, orientation), operation: "orientation.set", device: udid)
         logger.info("Set device orientation", metadata: ["udid": "\(udid)"])
     }
 
     /// Rotates relative to the current orientation.
     public func rotate(_ direction: CoreDeviceRotationDirection, on udid: String) async throws {
         logger.info("Rotating device", metadata: ["udid": "\(udid)", "direction": "\(direction.rawValue)"])
-        try await perform(DeviceCtl(context: shell).rotate(direction, device: udid), operation: "orientation.rotate", device: udid)
+        try await perform(DeviceCtl(context: shell).rotate(device: udid, direction), operation: "orientation.rotate", device: udid)
         logger.info("Rotated device", metadata: ["udid": "\(udid)"])
     }
 

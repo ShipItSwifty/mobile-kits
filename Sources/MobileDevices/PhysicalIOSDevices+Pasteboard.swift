@@ -116,7 +116,7 @@ extension PhysicalIOSDeviceManager {
     public func postNotifications(_ names: [String], on udid: String) async throws {
         logger.info("Posting device notifications", metadata: ["udid": "\(udid)", "count": "\(names.count)"])
         try await perform(
-            DeviceCtl(context: shell).postNotifications(names, device: udid), operation: "notification.post", device: udid)
+            DeviceCtl(context: shell).postNotifications(device: udid, names: names), operation: "notification.post", device: udid)
         logger.info("Posted device notifications", metadata: ["udid": "\(udid)"])
     }
 
@@ -126,7 +126,7 @@ extension PhysicalIOSDeviceManager {
     public func observeNotifications(_ names: [String], on udid: String, sessionTimeout: Int? = nil) async throws -> DeviceCtlResponse {
         logger.info("Observing device notifications", metadata: ["udid": "\(udid)", "count": "\(names.count)"])
         let response = try await perform(
-            DeviceCtl(context: shell).observeNotifications(names, device: udid, sessionTimeout: sessionTimeout),
+            DeviceCtl(context: shell).observeNotifications(device: udid, names: names, sessionTimeout: sessionTimeout),
             operation: "notification.observe", device: udid, timeout: .seconds((sessionTimeout ?? 300) + 60))
         logger.info("Stopped observing device notifications", metadata: ["udid": "\(udid)"])
         return response
