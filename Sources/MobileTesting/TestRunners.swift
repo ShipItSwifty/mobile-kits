@@ -111,9 +111,11 @@ public struct XcodeParallelTesting: Sendable, Equatable {
     }
 
     var options: [XcodeBuildOption] {
-        (enabled.map { [.parallelTestingEnabled($0 ? "YES" : "NO")] } ?? [])
-            + (workerCount.map { [.parallelTestingWorkerCount(String($0))] } ?? [])
-            + (maximumWorkers.map { [.maximumParallelTestingWorkers(String($0))] } ?? [])
+        var options: [XcodeBuildOption] = []
+        if let enabled { options.append(.parallelTestingEnabled(enabled)) }
+        if let workerCount { options.append(.parallelTestingWorkerCount(workerCount)) }
+        if let maximumWorkers { options.append(.maximumParallelTestingWorkers(maximumWorkers)) }
+        return options
     }
 }
 
@@ -232,7 +234,7 @@ public struct XcodeTestRunner: Sendable {
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
             .option(input)
-        for destination in destinations { xcodebuild = xcodebuild.option(.destination(destination.specifier)) }
+        for destination in destinations { xcodebuild = xcodebuild.option(.destination(destination.buildSpecifier)) }
         xcodebuild = xcodebuild.option(.resultBundlePath(resultBundlePath))
         for option in selection.options + (parallel?.options ?? []) + additionalOptions { xcodebuild = xcodebuild.option(option) }
         return try await run(xcodebuild.testWithoutBuilding(), resultBundlePath: resultBundlePath)
@@ -460,10 +462,13 @@ public struct SwiftPMTestRunner: Sendable {
         let family = SwiftPM(context: shell)
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
+            .packagePath(packagePath)
+            .scratchPath(scratchPath)
             .test(
-                packagePath: packagePath, scratchPath: scratchPath, eventStream: events,
-                attachments: directory.appendingPathComponent("attachments").path, coverage: coverage, skipBuild: skipBuild,
-                filter: filter, skip: skip, xunit: directory.appendingPathComponent("xctest.xml").path, workers: workers
+                parallel: true, numWorkers: workers, eventStreamOutputPath: events,
+                xunitOutput: directory.appendingPathComponent("xctest.xml").path,
+                attachmentsPath: directory.appendingPathComponent("attachments").path, codeCoverage: coverage ? true : nil,
+                skipBuild: skipBuild, filter: filter.map { [$0] } ?? [], skip: skip.map { [$0] } ?? []
             )
             .env(environment)
         let (log, argv, duration) = try await execute(family, timeout: timeout)
@@ -502,7 +507,7 @@ public struct FlutterTestRunner: Sendable {
     }
 
     private func flutter(_ directory: String) -> Flutter {
-        Flutter(context: shell, executablePath: executable.path, prefix: executable.prefix)
+        Flutter(context: shell, commandLine: executable)
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
             .workingDirectory(directory)
@@ -510,7 +515,7 @@ public struct FlutterTestRunner: Sendable {
 
     /// Unit and widget tests, `--machine` output parsed.
     public func runUnitTests(in directory: String, name: String? = nil, coverage: Bool = false) async throws -> TestExecution {
-        try await parse(flutter(directory).testMachine(coverage: coverage, name: name), destination: TestDestination.host())
+        try await parse(flutter(directory).test(machine: true, coverage: coverage, name: name), destination: TestDestination.host())
     }
 
     /// `integration_test` on a device or simulator.
@@ -522,7 +527,7 @@ public struct FlutterTestRunner: Sendable {
         name: String? = nil
     ) async throws -> TestExecution {
         try await parse(
-            flutter(directory).integrationTest(device: device, paths: paths, machine: true, name: name),
+            flutter(directory).test(paths: paths, device: device, machine: true, name: name),
             destination: TestDestination(platform: platform, name: device))
     }
 

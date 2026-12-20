@@ -38,8 +38,8 @@ public struct IOSXCResultTestParser: Sendable {
     /// Parses a `.xcresult` bundle into a normalized test run.
     public func parse(xcresultPath: String) async throws -> ParsedTestRun {
         // xcresulttool may initialize its result database on first read; serialize these reads.
-        let summary = try await runXCResultTool(arguments: ["get", "test-results", "summary", "--path", xcresultPath, "--compact"])
-        let tests = try await runXCResultTool(arguments: ["get", "test-results", "tests", "--path", xcresultPath, "--compact"])
+        let summary = try await runXCResultTool("summary") { $0.testResultsSummary(path: xcresultPath, compact: true) }
+        let tests = try await runXCResultTool("tests") { $0.testResultsTests(path: xcresultPath, compact: true) }
         let summaryJSON = try decodeJSON(summary.stdout, source: xcresultPath, command: "summary")
         var testsJSON = try decodeJSON(tests.stdout, source: xcresultPath, command: "tests")
 
@@ -92,9 +92,7 @@ public struct IOSXCResultTestParser: Sendable {
     }
 
     private func readRuns(id: String, path: String) async throws -> [JSONValue] {
-        let output = try await runXCResultTool(arguments: [
-            "get", "test-results", "test-details", "--path", path, "--test-id", id, "--compact",
-        ])
+        let output = try await runXCResultTool("test-details") { $0.testDetails(testID: id, path: path, compact: true) }
         let details = try decodeJSON(output.stdout, source: path, command: "test-details")
         return details.objectValue?.array(for: "testRuns") ?? []
     }
@@ -136,13 +134,9 @@ public struct IOSXCResultTestParser: Sendable {
         }
     }
 
-    private func runXCResultTool(arguments: [String]) async throws -> ShellOutput {
-        let command = try Xcrun(context: shell)
-            .tool("xcresulttool")
-            .trailingArguments(arguments)
-            .command()
-            .timeout(timeout)
-        logger.debug("Running xcresulttool", metadata: ["subcommand": "\(arguments.prefix(3).joined(separator: " "))"])
+    private func runXCResultTool(_ read: String, _ operation: (XCResultTool) -> XCResultTool) async throws -> ShellOutput {
+        let command = operation(XCResultTool(context: shell)).command().timeout(timeout)
+        logger.debug("Running xcresulttool", metadata: ["subcommand": "get test-results \(read)"])
         return try await ToolRunner.run(command, context: shell)
     }
 
