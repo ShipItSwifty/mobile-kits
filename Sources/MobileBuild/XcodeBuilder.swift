@@ -17,6 +17,16 @@ public enum XcodeSimulatorPlatform: String, Sendable, Equatable, CaseIterable {
     case tvOS = "tvOS Simulator"
     case watchOS = "watchOS Simulator"
     case visionOS = "visionOS Simulator"
+
+    /// The typed platform of an `xcodebuild -destination` value.
+    public var destinationPlatform: XcodeBuildDestinationPlatform {
+        switch self {
+        case .iOS: .iOSSimulator
+        case .tvOS: .tvOSSimulator
+        case .watchOS: .watchOSSimulator
+        case .visionOS: .visionOSSimulator
+        }
+    }
 }
 
 /// Where an Xcode build runs or which platform it targets (`-destination`).
@@ -40,11 +50,11 @@ public enum XcodeDestination: Sendable, Equatable {
     /// The typed `-destination` value `xcodebuild` receives.
     package var buildSpecifier: XcodeBuildDestinationSpecifier {
         switch self {
-        case .anyIOSSimulator: .generic(platform: XcodeSimulatorPlatform.iOS.rawValue)
-        case .anyIOSDevice: .generic(platform: "iOS")
-        case .anySimulator(let platform): .generic(platform: platform.rawValue)
-        case .simulator(let udid, let platform): .id(platform: platform.rawValue, id: udid)
-        case .device(let udid): .id(platform: "iOS", id: udid)
+        case .anyIOSSimulator: .generic(platform: .iOSSimulator)
+        case .anyIOSDevice: .generic(platform: .iOS)
+        case .anySimulator(let platform): .generic(platform: platform.destinationPlatform)
+        case .simulator(let udid, let platform): .id(platform: platform.destinationPlatform, id: udid)
+        case .device(let udid): .id(platform: .iOS, id: udid)
         case .macOS: .macOS()
         case .custom(let value): XcodeBuildDestinationSpecifier(value)
         }
