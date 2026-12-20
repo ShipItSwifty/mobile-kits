@@ -21,7 +21,7 @@ extension SimulatorManager: SimulatorLogReading {
     public func readLog(of udid: String, options: SimctlLogShowOptions, timeout: Duration) async throws -> SimctlLogResult {
         logger.debug("Reading simulator log", metadata: ["device": "\(udid)"])
         do {
-            let output = try await ToolRunner.run(Simctl(context: shell).logShow(udid, options: options), timeout: timeout)
+            let output = try await ToolRunner.run(Simctl(context: shell).logShow(device: udid, options: options), timeout: timeout)
             logger.debug("Read simulator log", metadata: ["device": "\(udid)", "bytes": "\(output.stdout.utf8.count)"])
             return SimctlLogResult(style: options.style, text: output.stdout)
         } catch {

@@ -95,7 +95,7 @@ public struct SimulatorManager: Sendable {
     /// Every simulator `simctl` knows; `availableOnly` drops ones whose runtime is missing.
     public func list(availableOnly: Bool = true) async throws -> [Simulator] {
         let output = try await ToolRunner.run(
-            Simctl(context: shell).list(.devices, json: true, searchTerm: availableOnly ? "available" : nil),
+            Simctl(context: shell).list(.devices, searchTerm: availableOnly ? "available" : nil, json: true),
             timeout: .seconds(30)
         )
         return try Self.parseDevices(output.stdout)
@@ -144,7 +144,7 @@ public struct SimulatorManager: Sendable {
     @discardableResult
     public func boot(_ udid: String, timeout: Duration = .seconds(240)) async throws -> BootOutcome {
         logger.info("Booting simulator", metadata: ["udid": "\(udid)"])
-        let output = try await ToolRunner.capture(Simctl(context: shell).boot(udid), timeout: .seconds(120))
+        let output = try await ToolRunner.capture(Simctl(context: shell).boot(device: udid), timeout: .seconds(120))
         let outcome: BootOutcome
         if output.exitCode == 0 {
             outcome = .booted
@@ -165,13 +165,13 @@ public struct SimulatorManager: Sendable {
 
     /// `simctl bootstatus <udid> -b`: blocks until SpringBoard and the data migrator are done.
     public func waitUntilBooted(_ udid: String, timeout: Duration = .seconds(240)) async throws {
-        try await ToolRunner.run(Simctl(context: shell).bootStatus(udid).arg("-b"), timeout: timeout)
+        try await ToolRunner.run(Simctl(context: shell).bootStatus(device: udid, boot: true), timeout: timeout)
     }
 
     /// Shuts the simulator down; a simulator that is already shut down is not an error.
     public func shutdown(_ udid: String, timeout: Duration = .seconds(60)) async throws {
         logger.info("Shutting down simulator", metadata: ["udid": "\(udid)"])
-        let output = try await ToolRunner.capture(Simctl(context: shell).shutdown([udid]), timeout: timeout)
+        let output = try await ToolRunner.capture(Simctl(context: shell).shutdown(device: udid), timeout: timeout)
         guard output.exitCode == 0 || (output.stderr + output.stdout).contains("current state: Shutdown") else {
             throw MobileKitError.commandFailed(
                 command: ["xcrun", "simctl", "shutdown", udid], exitCode: output.exitCode,
@@ -183,7 +183,7 @@ public struct SimulatorManager: Sendable {
     public func erase(_ udid: String) async throws {
         try await shutdown(udid)
         logger.info("Erasing simulator", metadata: ["udid": "\(udid)"])
-        try await ToolRunner.run(Simctl(context: shell).erase([udid]), timeout: .seconds(120))
+        try await ToolRunner.run(Simctl(context: shell).erase(devices: [udid]), timeout: .seconds(120))
     }
 
     /// Creates a simulator and returns its UDID.
@@ -199,13 +199,13 @@ public struct SimulatorManager: Sendable {
 
     /// Clones a shut-down simulator and returns the clone's UDID.
     public func clone(_ udid: String, name: String) async throws -> String {
-        let output = try await ToolRunner.run(Simctl(context: shell).clone(udid, to: name), timeout: .seconds(120))
+        let output = try await ToolRunner.run(Simctl(context: shell).clone(device: udid, to: name), timeout: .seconds(120))
         return try Self.udid(fromCreateOutput: output.stdout, tool: "simctl clone")
     }
 
     /// **Mutating**: deletes simulators.
     public func delete(_ udids: [String]) async throws {
-        try await ToolRunner.run(Simctl(context: shell).delete(udids), timeout: .seconds(60))
+        try await ToolRunner.run(Simctl(context: shell).delete(devices: udids), timeout: .seconds(60))
     }
 
     static func udid(fromCreateOutput output: String, tool: String) throws -> String {
@@ -221,18 +221,18 @@ public struct SimulatorManager: Sendable {
     /// Installs an `.app` bundle on a simulator. This mutates the simulator.
     public func install(appAt path: String, on udid: String) async throws {
         logger.info("Installing app on simulator", metadata: ["udid": "\(udid)"])
-        try await ToolRunner.run(Simctl(context: shell).install(udid, appAt: path), timeout: .seconds(300))
+        try await ToolRunner.run(Simctl(context: shell).install(device: udid, path: path), timeout: .seconds(300))
     }
 
     /// Uninstalls an app from a simulator. This mutates the simulator.
     public func uninstall(bundleID: String, from udid: String) async throws {
-        try await ToolRunner.run(Simctl(context: shell).uninstall(udid, bundleIdentifier: bundleID), timeout: .seconds(60))
+        try await ToolRunner.run(Simctl(context: shell).uninstall(device: udid, bundleID: bundleID), timeout: .seconds(60))
     }
 
     /// Whether `bundleID` is installed.
     public func isInstalled(bundleID: String, on udid: String) async throws -> Bool {
         let output = try await ToolRunner.capture(
-            Simctl(context: shell).getAppContainer(udid, bundleIdentifier: bundleID), timeout: .seconds(30))
+            Simctl(context: shell).getAppContainer(device: udid, bundleID: bundleID), timeout: .seconds(30))
         return output.exitCode == 0
     }
 
@@ -250,13 +250,13 @@ public struct SimulatorManager: Sendable {
         environment: [String: String] = [:],
         terminateRunning: Bool = true
     ) async throws -> Int32? {
-        var simctl = Simctl(context: shell).custom(
-            "launch", arguments: (terminateRunning ? ["--terminate-running-process"] : []) + [udid, bundleID]
+        let simctl = Simctl(context: shell).launch(
+            device: udid,
+            bundleID: bundleID,
+            arguments: arguments,
+            environment: environment,
+            terminateRunning: terminateRunning
         )
-        .args(arguments)
-        for (key, value) in environment {
-            simctl = simctl.env("SIMCTL_CHILD_\(key)", value)
-        }
         let output = try await ToolRunner.run(simctl, timeout: .seconds(120))
         return Self.pid(fromLaunchOutput: output.stdout)
     }
@@ -271,7 +271,7 @@ public struct SimulatorManager: Sendable {
     /// Terminates an app; an app that is not running is not an error.
     public func terminate(bundleID: String, on udid: String) async throws {
         let output = try await ToolRunner.capture(
-            Simctl(context: shell).terminate(udid, bundleIdentifier: bundleID), timeout: .seconds(30))
+            Simctl(context: shell).terminate(device: udid, bundleID: bundleID), timeout: .seconds(30))
         let text = output.stderr + output.stdout
         guard output.exitCode == 0 || text.contains("found nothing to terminate") || text.contains("not running") else {
             throw MobileKitError.commandFailed(
@@ -297,7 +297,7 @@ public struct SimulatorManager: Sendable {
     /// Whether the booted simulator answers a trivial request within `timeout`. A hung
     /// CoreSimulator device accepts commands but never completes them.
     public func isResponsive(_ udid: String, timeout: Duration = .seconds(15)) async -> Bool {
-        guard let output = try? await ToolRunner.capture(Simctl(context: shell).getenv(udid, variable: "HOME"), timeout: timeout)
+        guard let output = try? await ToolRunner.capture(Simctl(context: shell).getenv(device: udid, variable: "HOME"), timeout: timeout)
         else { return false }
         return output.exitCode == 0 && !output.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

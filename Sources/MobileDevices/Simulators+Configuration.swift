@@ -7,6 +7,13 @@ import XcrunKit
 public enum SimulatorAppearance: String, Sendable, CaseIterable {
     case light
     case dark
+
+    var simctlAppearance: SimctlAppearance {
+        switch self {
+        case .light: .light
+        case .dark: .dark
+        }
+    }
 }
 
 /// What `simctl privacy` does to a permission.
@@ -14,6 +21,14 @@ public enum SimulatorPrivacyAction: String, Sendable, CaseIterable {
     case grant
     case revoke
     case reset
+
+    var simctlAction: SimctlPrivacyAction {
+        switch self {
+        case .grant: .grant
+        case .revoke: .revoke
+        case .reset: .reset
+        }
+    }
 }
 
 extension SimulatorManager {
@@ -34,7 +49,12 @@ extension SimulatorManager {
             "Changing simulator privacy",
             metadata: ["udid": "\(udid)", "action": "\(action.rawValue)", "service": "\(service)"])
         try await ToolRunner.run(
-            Simctl(context: shell).privacy(udid, action: action.rawValue, service: service, bundleIdentifier: bundleID),
+            Simctl(context: shell).privacy(
+                device: udid,
+                action: action.simctlAction,
+                service: SimctlPrivacyService(service),
+                bundleID: bundleID
+            ),
             timeout: .seconds(30)
         )
     }
@@ -45,7 +65,10 @@ extension SimulatorManager {
     public func setLocation(latitude: Double, longitude: Double, on udid: String) async throws {
         logger.info("Setting simulator location", metadata: ["udid": "\(udid)"])
         try await ToolRunner.run(
-            Simctl(context: shell).location(udid, action: "set", arguments: ["\(latitude),\(longitude)"]),
+            Simctl(context: shell).location(
+                device: udid,
+                .set(SimctlCoordinate(latitude: latitude, longitude: longitude))
+            ),
             timeout: .seconds(30)
         )
     }
@@ -53,7 +76,7 @@ extension SimulatorManager {
     /// Clears the simulated location (`simctl location <udid> clear`).
     public func clearLocation(on udid: String) async throws {
         logger.info("Clearing simulator location", metadata: ["udid": "\(udid)"])
-        try await ToolRunner.run(Simctl(context: shell).location(udid, action: "clear"), timeout: .seconds(30))
+        try await ToolRunner.run(Simctl(context: shell).location(device: udid, .clear), timeout: .seconds(30))
     }
 
     // MARK: - UI
@@ -62,20 +85,20 @@ extension SimulatorManager {
     public func setAppearance(_ appearance: SimulatorAppearance, on udid: String) async throws {
         logger.info("Setting simulator appearance", metadata: ["udid": "\(udid)", "appearance": "\(appearance.rawValue)"])
         try await ToolRunner.run(
-            Simctl(context: shell).ui(udid, arguments: ["appearance", appearance.rawValue]), timeout: .seconds(30))
+            Simctl(context: shell).ui(device: udid, .appearance(appearance.simctlAppearance)), timeout: .seconds(30))
     }
 
     /// Opens a URL, routing it to the app that handles its scheme (`simctl openurl`).
     public func openURL(_ url: String, on udid: String) async throws {
         logger.info("Opening URL on simulator", metadata: ["udid": "\(udid)"])
-        try await ToolRunner.run(Simctl(context: shell).openURL(udid, url), timeout: .seconds(30))
+        try await ToolRunner.run(Simctl(context: shell).openURL(device: udid, url: url), timeout: .seconds(30))
     }
 
     // MARK: - App inventory
 
     /// The raw `simctl listapps` output (a property list) for the apps installed on `udid`.
     public func listApps(on udid: String) async throws -> String {
-        try await ToolRunner.run(Simctl(context: shell).listApps(udid), timeout: .seconds(30)).stdout
+        try await ToolRunner.run(Simctl(context: shell).listApps(device: udid), timeout: .seconds(30)).stdout
     }
 
     /// Bundle identifiers of every installed app, system apps included, sorted.
