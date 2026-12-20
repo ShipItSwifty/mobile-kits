@@ -35,15 +35,18 @@ public enum XcodeDestination: Sendable, Equatable {
     /// A raw destination specifier, e.g. `platform=iOS Simulator,name=iPhone 16,OS=18.2`.
     case custom(String)
 
-    public var specifier: String {
+    public var specifier: String { buildSpecifier.value }
+
+    /// The typed `-destination` value `xcodebuild` receives.
+    package var buildSpecifier: XcodeBuildDestinationSpecifier {
         switch self {
-        case .anyIOSSimulator: "generic/platform=iOS Simulator"
-        case .anyIOSDevice: "generic/platform=iOS"
-        case .anySimulator(let platform): "generic/platform=\(platform.rawValue)"
-        case .simulator(let udid, let platform): "platform=\(platform.rawValue),id=\(udid)"
-        case .device(let udid): "platform=iOS,id=\(udid)"
-        case .macOS: "platform=macOS"
-        case .custom(let value): value
+        case .anyIOSSimulator: .generic(platform: XcodeSimulatorPlatform.iOS.rawValue)
+        case .anyIOSDevice: .generic(platform: "iOS")
+        case .anySimulator(let platform): .generic(platform: platform.rawValue)
+        case .simulator(let udid, let platform): .id(platform: platform.rawValue, id: udid)
+        case .device(let udid): .id(platform: "iOS", id: udid)
+        case .macOS: .macOS()
+        case .custom(let value): XcodeBuildDestinationSpecifier(value)
         }
     }
 }
@@ -187,7 +190,7 @@ public struct XcodeBuilder: Sendable {
         case nil: break
         }
         xcodebuild = xcodebuild.option(.scheme(request.scheme)).option(.configuration(request.configuration))
-        if let destination = request.destination { xcodebuild = xcodebuild.option(.destination(destination.specifier)) }
+        if let destination = request.destination { xcodebuild = xcodebuild.option(.destination(destination.buildSpecifier)) }
         if let sdk = request.sdk { xcodebuild = xcodebuild.option(.sdk(sdk)) }
         if let path = request.derivedDataPath { xcodebuild = xcodebuild.option(.derivedDataPath(path)) }
         if let path = request.resultBundlePath { xcodebuild = xcodebuild.option(.resultBundlePath(path)) }

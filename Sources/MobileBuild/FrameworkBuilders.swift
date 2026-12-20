@@ -9,6 +9,19 @@ import SwiftyShell
 
 // MARK: - Flutter
 
+extension Flutter {
+    /// A `flutter` command family whose command line starts with `executable.path` followed by
+    /// `executable.prefix`: `("flutter", [])` runs `flutter …`, `("fvm", ["flutter"])` runs
+    /// `fvm flutter …`.
+    package init(context: ShellContext, commandLine executable: (path: String, prefix: [String])) {
+        guard let flutterPath = executable.prefix.last else {
+            self.init(context: context, executablePath: executable.path)
+            return
+        }
+        self.init(context: context, executablePath: flutterPath, prefix: [executable.path] + executable.prefix.dropLast())
+    }
+}
+
 /// Builds Flutter apps. Products come from Flutter's own `✓ Built <path>` lines.
 public struct FlutterBuilder: Sendable {
     private let shell: ShellContext
@@ -32,7 +45,7 @@ public struct FlutterBuilder: Sendable {
     }
 
     private func flutter(in directory: String) -> Flutter {
-        Flutter(context: shell, executablePath: executable.path, prefix: executable.prefix)
+        Flutter(context: shell, commandLine: executable)
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
             .workingDirectory(directory)
@@ -43,24 +56,14 @@ public struct FlutterBuilder: Sendable {
         try await ToolRunner.run(flutter(in: directory).pubGet(enforceLockfile: enforceLockfile), timeout: .seconds(600))
     }
 
-    /// `flutter build <target>`.
-    public func build(
-        _ target: FlutterBuildTarget,
-        in directory: String,
-        mode: FlutterBuildMode = .release,
-        simulator: Bool = false,
-        codesign: Bool? = nil,
-        flavor: String? = nil,
-        dartDefines: [String: String] = [:],
-        entryPoint: String? = nil,
-        buildName: String? = nil,
-        buildNumber: String? = nil,
-        exportOptionsPlist: String? = nil
-    ) async throws -> BuildOutcome {
-        logger.info("flutter build", metadata: ["target": "\(target.rawValue)", "mode": "\(mode.rawValue)"])
-        let family = flutter(in: directory).build(
-            target, mode: mode, simulator: simulator, codesign: codesign, flavor: flavor, dartDefines: dartDefines,
-            entryPoint: entryPoint, buildName: buildName, buildNumber: buildNumber, exportOptionsPlist: exportOptionsPlist)
+    /// `flutter build <artifact> [options]`.
+    ///
+    /// - Parameter target: The artifact and the options it accepts, such as
+    ///   `.apk(mode: .release, flavor: "staging")` or `.ios(mode: .debug, simulator: true)`. A mode
+    ///   left `nil` passes no mode flag, so Flutter's own default applies.
+    public func build(_ target: FlutterBuildTarget, in directory: String) async throws -> BuildOutcome {
+        logger.info("flutter build", metadata: ["arguments": "\(target.arguments)"])
+        let family = flutter(in: directory).build(target)
         let (log, duration) = try await runBuild(family, backend: .flutter, timeout: timeout)
         let artifacts = Self.builtArtifacts(in: log.stdout + "\n" + log.stderr, relativeTo: directory)
         return BuildOutcome(
@@ -128,7 +131,7 @@ public struct ReactNativeBuilder: Sendable {
         guard !FileManager.default.fileExists(atPath: native) else { return }
         logger.info("Generating native project with expo prebuild", metadata: ["platform": "\(platform.rawValue)"])
         try await ToolRunner.run(
-            Expo(context: shell, runner: runner).prebuild(platform: platform.rawValue).workingDirectory(directory),
+            Expo(context: shell, runner: runner).prebuild(platform: platform.expoPrebuildPlatform).workingDirectory(directory),
             timeout: .seconds(900))
     }
 
@@ -140,7 +143,8 @@ public struct ReactNativeBuilder: Sendable {
             || FileManager.default.fileExists(atPath: (ios as NSString).appendingPathComponent("Gemfile"))
         logger.info("pod install", metadata: ["directory": "\(ios)", "bundler": "\(bundler)"])
         try await ToolRunner.run(
-            Pod(context: shell, bundler: bundler).install(deployment: deployment).workingDirectory(ios), timeout: .seconds(1200))
+            Pod(context: shell, bundlerPath: bundler ? "bundle" : nil).install(deployment: deployment).workingDirectory(ios),
+            timeout: .seconds(1200))
     }
 
     /// Builds the iOS app: `pod install` (when a `Podfile` exists), then `xcodebuild` of
@@ -186,7 +190,10 @@ public struct ReactNativeBuilder: Sendable {
     ) async throws -> BuildArtifact {
         try await ToolRunner.run(
             ReactNative(context: shell, runner: runner)
-                .bundle(platform: platform.rawValue, entryFile: entryFile, bundleOutput: bundleOutput, assetsDestination: assetsDestination)
+                .bundle(
+                    platform: platform.reactNativePlatform, entryFile: entryFile, bundleOutput: bundleOutput,
+                    assetsDest: assetsDestination, dev: false
+                )
                 .workingDirectory(directory),
             timeout: .seconds(600))
         return BuildArtifact(kind: .jsBundle, path: bundleOutput)
@@ -199,6 +206,22 @@ public struct ReactNativeBuilder: Sendable {
             return try await metro.spawn(teardown: .graceful)
         } catch let error as ShellError {
             throw ToolRunner.map(error, argv: [metro.command().executableName] + metro.command().arguments)
+        }
+    }
+}
+
+extension MobilePlatform {
+    var expoPrebuildPlatform: ExpoPrebuildPlatform {
+        switch self {
+        case .ios: .ios
+        case .android: .android
+        }
+    }
+
+    var reactNativePlatform: ReactNativePlatform {
+        switch self {
+        case .ios: .ios
+        case .android: .android
         }
     }
 }
@@ -233,7 +256,7 @@ public struct KMPBuilder: Sendable {
     /// `assembleSharedXCFramework`.
     public func buildFramework(module: String = "shared", task: String, in project: GradleProject) async throws -> BuildOutcome {
         var outcome = try await GradleBuilder(shell: shell, output: output, timeout: timeout)
-            .run([GradleTask.custom(task).qualified(module: module)], in: project, modules: [module])
+            .run([GradleTask(task).qualified(module: module)], in: project, modules: [module])
         outcome.artifacts += Self.frameworks(
             inBuildDirectory: URL(fileURLWithPath: project.directory).appendingPathComponent(module).appendingPathComponent("build"))
         return outcome

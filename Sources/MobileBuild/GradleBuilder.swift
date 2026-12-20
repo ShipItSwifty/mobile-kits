@@ -50,14 +50,13 @@ public struct GradleBuilder: Sendable {
 
     /// The `gradle` invocation for `project`, before tasks are added.
     public func command(for project: GradleProject) -> Gradle {
-        var gradle = Gradle(context: shell)
+        var gradle = Gradle(context: shell, executablePath: project.gradlewPath ?? "gradlew")
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
             .projectDir(project.directory)
-            .settingGradlewPath(project.gradlewPath)
             .flags(project.flags)
         for (key, value) in project.properties.sorted(by: { $0.key < $1.key }) {
-            gradle = gradle.property(.custom(key: key, value: value))
+            gradle = gradle.property(GradleProperty(key: key, value: value))
         }
         if !project.environment.isEmpty { gradle = gradle.env(project.environment) }
         return gradle

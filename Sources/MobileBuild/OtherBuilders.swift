@@ -160,16 +160,16 @@ public struct SwiftPMBuilder: Sendable {
         configuration: SwiftPMConfiguration = .debug,
         scratchPath: String? = nil
     ) async throws -> BuildOutcome {
-        let family = SwiftPM(context: shell)
+        let package = SwiftPM(context: shell).packagePath(packagePath).scratchPath(scratchPath).configuration(configuration)
+        let family =
+            package
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
-            .build(packagePath: packagePath, product: product, configuration: configuration, scratchPath: scratchPath)
+            .build(product: product)
         let (log, duration) = try await runBuild(family, backend: .swiftPM, timeout: timeout)
         var artifacts: [BuildArtifact] = []
         if let product {
-            let binPath = try await ToolRunner.run(
-                SwiftPM(context: shell).build(packagePath: packagePath, configuration: configuration, scratchPath: scratchPath)
-                    .command().args(["--show-bin-path"]), context: shell)
+            let binPath = try await ToolRunner.run(package.binPath().command(), context: shell)
             let executable = (binPath.stdout.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).appendingPathComponent(product)
             if FileManager.default.isExecutableFile(atPath: executable) {
                 artifacts.append(BuildArtifact(kind: .executable, path: executable))
@@ -204,8 +204,7 @@ public struct ProjectGenerator: Sendable {
         logger.info("Generating Xcode project", metadata: ["tool": "\(tool)", "directory": "\(directory)"])
         switch tool {
         case .xcodeGen(let spec):
-            var xcodegen = XcodeGen(context: shell).generate()
-            if let spec { xcodegen = xcodegen.option(.spec(spec)) }
+            let xcodegen = XcodeGen(context: shell).spec(spec).generate()
             try await ToolRunner.run(xcodegen.workingDirectory(directory), timeout: .seconds(300))
         case .tuist:
             try await ToolRunner.run(Tuist(context: shell).install().path(directory), timeout: .seconds(900))
@@ -226,13 +225,14 @@ public struct SigningInspector: Sendable {
 
     /// Whether `path` has a valid signature (`codesign --verify --deep --strict`).
     public func verify(_ path: String) async throws -> (valid: Bool, detail: String) {
-        let output = try await ToolRunner.capture(Codesign(context: shell).verify(path, deep: true, strict: true), timeout: .seconds(120))
+        let output = try await ToolRunner.capture(
+            Codesign(context: shell).verify(path, deep: true, strict: [.all], verbose: 2), timeout: .seconds(120))
         return (output.exitCode == 0, (output.stderr + output.stdout).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// The embedded entitlements.
     public func entitlements(of path: String) async throws -> [String: Any] {
-        let output = try await ToolRunner.run(Codesign(context: shell).entitlements(path), timeout: .seconds(60))
+        let output = try await ToolRunner.run(Codesign(context: shell).entitlements(path, format: .xml), timeout: .seconds(60))
         guard !output.stdout.isEmpty else { return [:] }
         let plist = try PropertyListSerialization.propertyList(from: Data(output.stdout.utf8), format: nil)
         return plist as? [String: Any] ?? [:]
@@ -240,7 +240,7 @@ public struct SigningInspector: Sendable {
 
     /// `TeamIdentifier=` and `Authority=` lines from `codesign --display --verbose=4` (written to stderr).
     public func signingIdentity(of path: String) async throws -> (teamID: String?, authorities: [String]) {
-        let output = try await ToolRunner.run(Codesign(context: shell).display(path), timeout: .seconds(60))
+        let output = try await ToolRunner.run(Codesign(context: shell).display(path, verbose: 4), timeout: .seconds(60))
         let lines = (output.stderr + "\n" + output.stdout).split(whereSeparator: \.isNewline).map(String.init)
         let team = lines.first { $0.hasPrefix("TeamIdentifier=") }.map { String($0.dropFirst("TeamIdentifier=".count)) }
         return (
