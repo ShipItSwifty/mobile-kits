@@ -28,7 +28,7 @@ extension PhysicalIOSDeviceManager {
     public func setAudio(output: String? = nil, input: String? = nil, volume: Int? = nil, on udid: String) async throws {
         logger.info("Setting device audio", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).audio(output: output, input: input, volume: volume, device: udid),
+            DeviceCtl(context: shell).audio(device: udid, output: output, input: input, volume: volume),
             operation: "settings.audio", device: udid)
         logger.info("Set device audio", metadata: ["udid": "\(udid)"])
     }
@@ -49,7 +49,7 @@ extension PhysicalIOSDeviceManager {
     public func setStandby(_ action: CoreDeviceStandbyAction, duration: Double? = nil, on udid: String) async throws {
         logger.info("Setting device StandBy", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).standby(action, duration: duration, device: udid),
+            DeviceCtl(context: shell).standby(action, device: udid, duration: duration),
             operation: "settings.standby", device: udid, timeout: .seconds((duration ?? 0).rounded(.up) + 60))
         logger.info("Set device StandBy", metadata: ["udid": "\(udid)"])
     }
@@ -97,7 +97,7 @@ extension PhysicalIOSDeviceManager {
     public func setAppResize(preferredSize: String, cornerRadius: Double? = nil, on udid: String) async throws {
         logger.info("Adjusting resizable app session", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).setAppResize(preferredSize: preferredSize, cornerRadius: cornerRadius, device: udid),
+            DeviceCtl(context: shell).setAppResize(device: udid, preferredSize: preferredSize, cornerRadius: cornerRadius),
             operation: "appResize.set", device: udid)
         logger.info("Adjusted resizable app session", metadata: ["udid": "\(udid)"])
     }
@@ -110,7 +110,7 @@ extension PhysicalIOSDeviceManager {
         on udid: String
     ) async throws -> any SpawnedProcess {
         try await spawn(
-            DeviceCtl(context: shell).startAppResize(preferredSize: preferredSize, cornerRadius: cornerRadius, device: udid),
+            DeviceCtl(context: shell).startAppResize(device: udid, preferredSize: preferredSize, cornerRadius: cornerRadius),
             operation: "appResize.start", device: udid)
     }
 
@@ -142,7 +142,7 @@ extension PhysicalIOSDeviceManager {
     ) async throws {
         logger.info("Rebooting device", metadata: ["udid": "\(udid)", "wait": "\(waitForDevice)"])
         try await perform(
-            DeviceCtl(context: shell).reboot(style: style, waitForDevice: waitForDevice, device: udid),
+            DeviceCtl(context: shell).reboot(device: udid, style: style, waitForDevice: waitForDevice),
             operation: "reboot", device: udid, timeout: timeout)
         logger.info("Rebooted device", metadata: ["udid": "\(udid)"])
     }
@@ -150,7 +150,7 @@ extension PhysicalIOSDeviceManager {
     /// Changes the name a device shows.
     public func rename(_ udid: String, to name: String) async throws {
         logger.info("Renaming device", metadata: ["udid": "\(udid)"])
-        try await perform(DeviceCtl(context: shell).rename(to: name, device: udid), operation: "rename", device: udid)
+        try await perform(DeviceCtl(context: shell).rename(device: udid, name: name), operation: "rename", device: udid)
         logger.info("Renamed device", metadata: ["udid": "\(udid)"])
     }
 

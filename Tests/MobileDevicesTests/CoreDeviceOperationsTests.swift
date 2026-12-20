@@ -73,7 +73,9 @@ struct CoreDeviceOperationsTests {
         try await manager.launch(bundleID: "b", on: Self.udid, terminateExisting: false, startStopped: true)
         #expect(
             log.commands
-                == [["devicectl", "device", "process", "launch", "--device", Self.udid, "--start-stopped", "--json-output", "-", "b"]])
+                == [
+                    ["devicectl", "device", "process", "launch", "--device", Self.udid, "--start-stopped", "--json-output", "-", "--", "b"]
+                ])
     }
 
     @Test("A launch with no process in the result is unexpected output")
@@ -101,6 +103,23 @@ struct CoreDeviceOperationsTests {
             commands[1] == [
                 "devicectl", "device", "process", "terminate", "--device", Self.udid, "--pid", "42", "--kill", "--json-output", "-",
             ])
+    }
+
+    @Test("A signal name is matched case-insensitively; an unknown name sends nothing")
+    func signalNames() async throws {
+        let (manager, log) = manager { _ in
+            ShellOutput(stdout: #"{"info": {"outcome": "success", "commandType": "x", "jsonVersion": 5}, "result": {}}"#, exitCode: 0)
+        }
+        try await manager.signal("sigusr1", pid: 42, on: Self.udid)
+        #expect(
+            log.commands == [
+                [
+                    "devicectl", "device", "process", "signal", "--device", Self.udid, "--pid", "42", "--signal", "SIGUSR1",
+                    "--json-output", "-",
+                ]
+            ])
+        await #expect(throws: MobileKitError.self) { try await manager.signal("SIGBOGUS", pid: 42, on: Self.udid) }
+        #expect(log.commands.count == 1)
     }
 
     @Test("Terminating an app that is not running sends nothing")
@@ -299,9 +318,9 @@ struct CoreDeviceOperationsTests {
                     "--longitude=-122.03", "--json-output", "-",
                 ],
                 ["devicectl", "device", "simulate", "location", "clear", "--device", u, "--json-output", "-"],
-                ["devicectl", "device", "simulate", "statusBar", "preset", "--device", u, "--json-output", "-", "screenshot"],
-                ["devicectl", "device", "orientation", "set", "--device", u, "--json-output", "-", "landscapeLeft"],
-                ["devicectl", "device", "process", "openURL", "--device", u, "--json-output", "-", "myapp://x"],
+                ["devicectl", "device", "simulate", "statusBar", "preset", "--device", u, "--json-output", "-", "--", "screenshot"],
+                ["devicectl", "device", "orientation", "set", "--device", u, "--json-output", "-", "--", "landscapeLeft"],
+                ["devicectl", "device", "process", "openURL", "--device", u, "--json-output", "-", "--", "myapp://x"],
                 ["devicectl", "device", "notification", "post", "--device", u, "--name", "a", "--name", "b", "--json-output", "-"],
                 ["devicectl", "device", "settings", "voiceover", "--device", u, "--enable", "--json-output", "-"],
                 ["devicectl", "device", "reboot", "--device", u, "--style", "userspace", "--json-output", "-"],

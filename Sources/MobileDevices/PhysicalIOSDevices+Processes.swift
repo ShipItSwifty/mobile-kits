@@ -55,11 +55,17 @@ extension PhysicalIOSDeviceManager {
         logger.info("Terminated process on device", metadata: ["udid": "\(udid)", "pid": "\(pid)"])
     }
 
-    /// Sends a signal to a process, named as in `man signal`.
+    /// Sends a signal to a process, named as in `man signal` (`SIGTERM`, case-insensitive).
+    ///
+    /// - Throws: ``MobileKitError/invalidRequest(_:)`` for a name `man signal` does not list.
     public func signal(_ signal: String, pid: Int32, on udid: String) async throws {
-        logger.info("Signalling process on device", metadata: ["udid": "\(udid)", "pid": "\(pid)", "signal": "\(signal)"])
+        guard let named = DeviceCtlSignal(rawValue: signal.uppercased()) else {
+            logger.error("Unknown signal name", metadata: ["udid": "\(udid)", "pid": "\(pid)", "signal": "\(signal)"])
+            throw MobileKitError.invalidRequest("Unknown signal \(signal); use a name from `man signal`, such as SIGTERM")
+        }
+        logger.info("Signalling process on device", metadata: ["udid": "\(udid)", "pid": "\(pid)", "signal": "\(named.rawValue)"])
         try await perform(
-            DeviceCtl(context: shell).signal(signal, pid: pid, device: udid), operation: "process.signal", device: udid)
+            DeviceCtl(context: shell).signal(named, pid: pid, device: udid), operation: "process.signal", device: udid)
         logger.info("Signalled process on device", metadata: ["udid": "\(udid)", "pid": "\(pid)"])
     }
 

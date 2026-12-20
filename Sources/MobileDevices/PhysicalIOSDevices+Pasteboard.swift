@@ -29,7 +29,7 @@ extension PhysicalIOSDeviceManager {
     public func copyFilesToPasteboard(_ paths: [String], type: String? = nil, on udid: String, pasteboard: String? = nil) async throws {
         logger.info("Copying files to device pasteboard", metadata: ["udid": "\(udid)", "count": "\(paths.count)"])
         try await perform(
-            DeviceCtl(context: shell).pasteboardCopy(device: udid, type: type, files: paths, pasteboard: pasteboard),
+            DeviceCtl(context: shell).pasteboardCopy(device: udid, type: type, files: paths, devicePasteboard: pasteboard),
             operation: "pasteboard.copy", device: udid)
         logger.info("Copied files to device pasteboard", metadata: ["udid": "\(udid)"])
     }
@@ -48,7 +48,7 @@ extension PhysicalIOSDeviceManager {
     ) async throws -> Data {
         logger.info("Reading device pasteboard", metadata: ["udid": "\(udid)"])
         let run = try await performWritingJSONFile(
-            DeviceCtl(context: shell).pasteboardPaste(device: udid, type: type, item: item, pasteboard: pasteboard),
+            DeviceCtl(context: shell).pasteboardPaste(device: udid, type: type, item: item, devicePasteboard: pasteboard),
             operation: "pasteboard.paste", device: udid)
         logger.info("Read device pasteboard", metadata: ["udid": "\(udid)", "bytes": "\(run.standardOutputData.count)"])
         return run.standardOutputData
@@ -57,7 +57,8 @@ extension PhysicalIOSDeviceManager {
     /// The items on the device pasteboard and the types they offer, without transferring any data.
     public func pasteboardInfo(on udid: String, pasteboard: String? = nil) async throws -> CoreDevicePasteboardInfo {
         let response = try await perform(
-            DeviceCtl(context: shell).pasteboardInfo(device: udid, pasteboard: pasteboard), operation: "pasteboard.info", device: udid)
+            DeviceCtl(context: shell).pasteboardInfo(device: udid, devicePasteboard: pasteboard), operation: "pasteboard.info", device: udid
+        )
         return CoreDevicePasteboardInfo.parse(response.result)
     }
 
@@ -68,7 +69,7 @@ extension PhysicalIOSDeviceManager {
     {
         logger.info("Monitoring device pasteboard", metadata: ["udid": "\(udid)"])
         let response = try await perform(
-            DeviceCtl(context: shell).pasteboardMonitor(device: udid, sessionTimeout: sessionTimeout, pasteboard: pasteboard),
+            DeviceCtl(context: shell).pasteboardMonitor(device: udid, sessionTimeout: sessionTimeout, devicePasteboard: pasteboard),
             operation: "pasteboard.monitor", device: udid, timeout: .seconds((sessionTimeout ?? 300) + 60))
         logger.info("Stopped monitoring device pasteboard", metadata: ["udid": "\(udid)"])
         return response
