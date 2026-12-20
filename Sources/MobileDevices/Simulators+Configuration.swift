@@ -22,11 +22,20 @@ public enum SimulatorPrivacyAction: String, Sendable, CaseIterable {
     case revoke
     case reset
 
-    var simctlAction: SimctlPrivacyAction {
-        switch self {
-        case .grant: .grant
-        case .revoke: .revoke
-        case .reset: .reset
+    /// The `simctl privacy` action for `bundleID`.
+    ///
+    /// - Throws: ``MobileKitError/invalidRequest(_:)`` when `bundleID` is empty, or `nil` for
+    ///   ``grant`` or ``revoke``, which `simctl` applies to one app only.
+    func simctlAction(bundleID: String?) throws -> SimctlPrivacyAction {
+        if bundleID?.isEmpty == true {
+            throw MobileKitError.invalidRequest("simctl privacy \(rawValue) needs a non-empty bundle identifier")
+        }
+        switch (self, bundleID) {
+        case (.grant, let bundleID?): return .grant(bundleID: bundleID)
+        case (.revoke, let bundleID?): return .revoke(bundleID: bundleID)
+        case (.reset, let bundleID): return .reset(bundleID: bundleID)
+        case (.grant, nil), (.revoke, nil):
+            throw MobileKitError.invalidRequest("simctl privacy \(rawValue) needs the bundle identifier of the app")
         }
     }
 }
@@ -38,25 +47,32 @@ extension SimulatorManager {
     ///
     /// - Parameters:
     ///   - service: A simctl service name, e.g. `camera`, `location`, `photos`, or `all`.
-    ///   - bundleID: The app; omit to apply the action to every app (valid for `reset`).
+    ///   - bundleID: The app. Required to grant or revoke; omit it to reset every app.
+    /// - Throws: ``MobileKitError/invalidRequest(_:)``, without running `simctl`, when `bundleID` is
+    ///   empty, or `nil` for ``SimulatorPrivacyAction/grant`` or ``SimulatorPrivacyAction/revoke``.
     public func privacy(
         _ action: SimulatorPrivacyAction,
         service: String,
         bundleID: String? = nil,
         on udid: String
     ) async throws {
+        let simctlAction: SimctlPrivacyAction
+        do {
+            simctlAction = try action.simctlAction(bundleID: bundleID)
+        } catch {
+            logger.error(
+                "Invalid simulator privacy request",
+                metadata: ["udid": "\(udid)", "action": "\(action.rawValue)", "service": "\(service)", "error": "\(error)"])
+            throw error
+        }
         logger.info(
             "Changing simulator privacy",
             metadata: ["udid": "\(udid)", "action": "\(action.rawValue)", "service": "\(service)"])
         try await ToolRunner.run(
-            Simctl(context: shell).privacy(
-                device: udid,
-                action: action.simctlAction,
-                service: SimctlPrivacyService(service),
-                bundleID: bundleID
-            ),
+            Simctl(context: shell).privacy(device: udid, action: simctlAction, service: SimctlPrivacyService(service)),
             timeout: .seconds(30)
         )
+        logger.info("Changed simulator privacy", metadata: ["udid": "\(udid)", "action": "\(action.rawValue)"])
     }
 
     // MARK: - Location
