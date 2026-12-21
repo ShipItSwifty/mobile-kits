@@ -443,7 +443,9 @@ public struct SwiftPMTestRunner: Sendable {
         self.timeout = timeout
     }
 
-    /// - Parameter outputDirectory: Receives `events.jsonl`, `xctest.xml`, and attachments.
+    /// - Parameter outputDirectory: Receives `events.jsonl`, `xctest.xml` (XCTest's report; with Swift Testing
+    ///   also enabled, `swift test` writes its report to `xctest-swift-testing.xml` beside it), and an
+    ///   `attachments` directory, which this creates because `swift test` rejects one that does not exist.
     public func run(
         packagePath: String,
         outputDirectory: String,
@@ -459,6 +461,8 @@ public struct SwiftPMTestRunner: Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let events = directory.appendingPathComponent("events.jsonl").path
         try? FileManager.default.removeItem(atPath: events)
+        let attachments = directory.appendingPathComponent("attachments")
+        try FileManager.default.createDirectory(at: attachments, withIntermediateDirectories: true)
         let family = SwiftPM(context: shell)
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
@@ -467,7 +471,7 @@ public struct SwiftPMTestRunner: Sendable {
             .test(
                 parallel: .enabled(workers: workers), eventStreamOutputPath: events,
                 xunitOutput: directory.appendingPathComponent("xctest.xml").path,
-                attachmentsPath: directory.appendingPathComponent("attachments").path, codeCoverage: coverage ? true : nil,
+                attachmentsPath: attachments.path, codeCoverage: coverage ? true : nil,
                 skipBuild: skipBuild, filter: filter.map { [$0] } ?? [], skip: skip.map { [$0] } ?? []
             )
             .env(environment)
