@@ -1,5 +1,5 @@
 {
-  "originHash" : "078ed2767ae633261ef8cce901afa93e52b9723f1df60d8ff4aead055c3b1137",
+  "originHash" : "5c96e0f8b4285f2c22991827d972a1bbd8f199c9be6b282e75706a1b409209c5",
   "pins" : [
     {
       "identity" : "cli-wrappers",
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/maniramezan/SwiftTestCommons.git",
       "state" : {
-        "revision" : "d27572074e7366ece9d355cf3bfc6715a518faaa",
-        "version" : "0.6.0"
+        "revision" : "c34bd06227c8619e52b8c0a188ac535f99fa8b09",
+        "version" : "0.7.0"
       }
     },
     {
