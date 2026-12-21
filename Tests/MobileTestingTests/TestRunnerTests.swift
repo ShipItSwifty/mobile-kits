@@ -210,6 +210,31 @@ struct TestRunnerTests {
         #expect(execution.exitCode == 1)
     }
 
+    @Test("swift test gets its xunit path as a separate argument and an existing attachments directory")
+    func swiftPMArguments() async throws {
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let out = scratch.url.appending(path: "out")
+        let events = try Data(contentsOf: Self.fixtures.appending(path: "swift-testing-events/nested-suites.jsonl"))
+        let executor = MockExecutor { command, _ in
+            let option = try #require(command.arguments.first { $0.hasPrefix("--event-stream-output-path=") })
+            try events.write(to: URL(fileURLWithPath: String(option.dropFirst("--event-stream-output-path=".count))))
+            return ShellOutput(exitCode: 0)
+        }
+        let execution = try await SwiftPMTestRunner(shell: ShellContext(executor: executor)).run(
+            packagePath: ".", outputDirectory: out.path)
+        let arguments = try #require(executor.recordedCommands.first).arguments
+        let index = try #require(arguments.firstIndex(of: "--xunit-output"))
+        #expect(arguments[index + 1] == out.appending(path: "xctest.xml").path)
+        #expect(!arguments.contains { $0.hasPrefix("--xunit-output=") })
+        let attachments = try #require(arguments.first { $0.hasPrefix("--attachments-path=") })
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(
+            atPath: String(attachments.dropFirst("--attachments-path=".count)), isDirectory: &isDirectory)
+        #expect(exists && isDirectory.boolValue)
+        #expect(execution.exitCode == 0)
+    }
+
     @Test("Bazel test results come from each test action's final attempt")
     func bazel() async throws {
         let scratch = try TemporaryDirectory()
