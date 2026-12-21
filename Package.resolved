@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ShipItSwifty/cli-wrappers.git",
       "state" : {
-        "revision" : "499db3a3e483599340e17e6ac3ee057c4170eedb",
-        "version" : "0.3.0"
+        "revision" : "75add33877f34e2c14ba76d6650d36202b158cad",
+        "version" : "0.3.1"
       }
     },
     {
