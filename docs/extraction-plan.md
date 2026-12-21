@@ -12,7 +12,7 @@ Decided 2026-10-14. Replaces the earlier six-product proposal.
 | Orchestration | Amoo | Companions, MCP, recording, code generation, AI-agent integration. |
 
 Both consumers depend on layers 1 and 2 directly and never on each other. Pre-1.0, consumers
-track `main` (`branch: "main"`); bare SemVer tags still mark releases.
+pin a next-minor requirement on the bare SemVer tags (`.upToNextMinor(from: "0.3.0")`); minor releases may change APIs.
 
 ## Ownership map
 
