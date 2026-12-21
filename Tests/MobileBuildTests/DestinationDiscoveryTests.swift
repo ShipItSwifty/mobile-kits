@@ -1,6 +1,7 @@
 import MobileCore
 import SwiftyShell
 import Testing
+import XcodeBuildKit
 
 @testable import MobileBuild
 
@@ -98,5 +99,91 @@ struct DestinationDiscoveryTests {
             #expect(exitCode == 1)
             #expect(output.contains("does not contain a scheme"))
         }
+    }
+
+    private static let duplicateRows = """
+        Available destinations for the "ExampleApp" scheme:
+            { platform:macOS, arch:arm64, variant:Mac Catalyst, id:MAC-1, name:My Mac }
+            { platform:macOS, arch:x86_64, variant:Mac Catalyst, id:MAC-1, name:My Mac }
+            { platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:MAC-1, name:My Mac }
+            { platform:macOS, arch:arm64, id:MAC-1, name:My Mac }
+            { platform:macOS, arch:x86_64, id:MAC-1, name:My Mac }
+            { platform:iOS Simulator, arch:arm64, id:SIM-1, OS:26.0, name:iPhone 17 }
+            { platform:iOS Simulator, arch:x86_64, id:SIM-1, OS:26.0, name:iPhone 17 }
+            { platform:iOS Simulator, arch:arm64, id:SIM-2, OS:18.2, name:iPhone 17 }
+            { platform:iOS, id:DEVICE-1, name:Ada iPhone }
+            { platform:macOS, name:Any Mac }
+        """
+
+    private static func discover(
+        _ output: String, collapsingVariants: Bool, includeGeneric: Bool = false
+    ) async throws -> [XcodeBuildDestination] {
+        let executor = MockExecutor { _, _ in ShellOutput(stdout: output, exitCode: 0) }
+        return try await DestinationDiscovery(shell: ShellContext(executor: executor)).availableDestinations(
+            scheme: "ExampleApp", includeGeneric: includeGeneric, collapsingVariants: collapsingVariants)
+    }
+
+    @Test("Without collapsing, every row with the same identifier is returned")
+    func keepsDuplicateRowsByDefault() async throws {
+        let destinations = try await Self.discover(Self.duplicateRows, collapsingVariants: false)
+        #expect(destinations.map(\.udid) == ["SIM-1", "SIM-1", "SIM-2", "DEVICE-1", "MAC-1", "MAC-1", "MAC-1", "MAC-1", "MAC-1"])
+    }
+
+    @Test("Collapsing keeps one row per identifier: duplicate architectures merge and the native Mac row wins")
+    func collapsesArchitecturesAndVariants() async throws {
+        let destinations = try await Self.discover(Self.duplicateRows, collapsingVariants: true)
+        #expect(destinations.map(\.udid) == ["SIM-1", "SIM-2", "DEVICE-1", "MAC-1"])
+        let mac = try #require(destinations.last)
+        #expect(mac.variant == nil)
+        #expect(mac.arch == "arm64")
+        #expect(mac.specifier.value == "platform=macOS,arch=arm64,id=MAC-1")
+        let simulator = try #require(destinations.first)
+        #expect(simulator.arch == "arm64")
+        #expect(simulator.specifier.value == "platform=iOS Simulator,arch=arm64,id=SIM-1")
+    }
+
+    @Test("When every row for an identifier has a variant, the first one listed is kept")
+    func keepsFirstListedWhenAllHaveVariants() async throws {
+        let output = """
+            { platform:macOS, arch:arm64, variant:Mac Catalyst, id:MAC-1, name:My Mac }
+            { platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:MAC-1, name:My Mac }
+            { platform:macOS, arch:x86_64, variant:Mac Catalyst, id:MAC-1, name:My Mac }
+            """
+        let destinations = try await Self.discover(output, collapsingVariants: true)
+        #expect(destinations.count == 1)
+        #expect(destinations.first?.variant == .macCatalyst)
+        #expect(destinations.first?.arch == "arm64")
+    }
+
+    @Test("Same identifier on different platforms, and different identifiers, are not merged")
+    func distinctIdentifiersStay() async throws {
+        let output = """
+            { platform:iOS Simulator, arch:arm64, id:SHARED, OS:26.0, name:iPhone 17 }
+            { platform:tvOS Simulator, arch:arm64, id:SHARED, OS:26.0, name:Apple TV }
+            { platform:iOS Simulator, arch:arm64, id:OTHER, OS:26.0, name:iPhone 17 }
+            """
+        let destinations = try await Self.discover(output, collapsingVariants: true)
+        #expect(destinations.map(\.name).sorted() == ["Apple TV", "iPhone 17", "iPhone 17"])
+        #expect(destinations.count == 3)
+    }
+
+    @Test("Generic destinations have no identifier to collapse on and are kept")
+    func genericRowsAreNotCollapsed() async throws {
+        let destinations = try await Self.discover(Self.duplicateRows, collapsingVariants: true, includeGeneric: true)
+        #expect(destinations.map(\.name).contains("Any Mac"))
+        #expect(destinations.count == 5)
+        let genericRows = """
+            { platform:macOS, name:Any Mac }
+            { platform:macOS, variant:Mac Catalyst, name:Any Mac }
+            """
+        let kept = try await Self.discover(genericRows, collapsingVariants: true, includeGeneric: true)
+        #expect(kept.count == 2)
+    }
+
+    @Test("Collapsing keeps the usual ordering: simulators first, each group by name")
+    func collapsedOrdering() async throws {
+        let destinations = try await Self.discover(Self.duplicateRows, collapsingVariants: true)
+        #expect(destinations.map(\.name) == ["iPhone 17", "iPhone 17", "Ada iPhone", "My Mac"])
+        #expect(destinations.prefix(2).allSatisfy { $0.isSimulator })
     }
 }
