@@ -25,10 +25,10 @@ with those tools.
 
 ## Install
 
-Use the latest patch release in the `0.1` series:
+Use the latest patch release in the `0.3` series:
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/mobile-kits.git", .upToNextMinor(from: "0.1.0")),
+.package(url: "https://github.com/ShipItSwifty/mobile-kits.git", .upToNextMinor(from: "0.3.0")),
 ```
 
 Swift 6.2+, macOS 15+ or Linux. CI tests with Xcode 26.4 on macOS and Swift 6.2 and 6.4 on Linux;
