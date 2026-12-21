@@ -9,6 +9,7 @@ the artifacts reported by the underlying tools, diagnostic counts, logs, and ela
 
 - ``XcodeBuilder``
 - ``XcodeBuildRequest``
+- ``DestinationDiscovery``
 
 ### Android and JVM
 

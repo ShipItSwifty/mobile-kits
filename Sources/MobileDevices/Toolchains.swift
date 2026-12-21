@@ -116,7 +116,7 @@ public struct XcodeToolchain: Sendable, Equatable {
         throw MobileKitError.unsupportedHost("Xcode is only available on macOS")
         #else
         let path = try await ToolRunner.run(XcodeSelect(context: shell).printPath(), timeout: .seconds(15))
-        let version = try await ToolRunner.run(XcodeBuild(context: shell).option(.version), timeout: .seconds(30))
+        let version = try await ToolRunner.run(XcodeBuild(context: shell).version(), timeout: .seconds(30))
         guard let parsed = parseVersion(version.stdout) else {
             throw MobileKitError.unexpectedOutput(tool: "xcodebuild -version", detail: version.stdout)
         }

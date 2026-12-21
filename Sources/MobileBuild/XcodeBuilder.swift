@@ -17,6 +17,16 @@ public enum XcodeSimulatorPlatform: String, Sendable, Equatable, CaseIterable {
     case tvOS = "tvOS Simulator"
     case watchOS = "watchOS Simulator"
     case visionOS = "visionOS Simulator"
+
+    /// The typed platform of an `xcodebuild -destination` value.
+    public var destinationPlatform: XcodeBuildDestinationPlatform {
+        switch self {
+        case .iOS: .iOSSimulator
+        case .tvOS: .tvOSSimulator
+        case .watchOS: .watchOSSimulator
+        case .visionOS: .visionOSSimulator
+        }
+    }
 }
 
 /// Where an Xcode build runs or which platform it targets (`-destination`).
@@ -35,15 +45,18 @@ public enum XcodeDestination: Sendable, Equatable {
     /// A raw destination specifier, e.g. `platform=iOS Simulator,name=iPhone 16,OS=18.2`.
     case custom(String)
 
-    public var specifier: String {
+    public var specifier: String { buildSpecifier.value }
+
+    /// The typed `-destination` value `xcodebuild` receives.
+    package var buildSpecifier: XcodeBuildDestinationSpecifier {
         switch self {
-        case .anyIOSSimulator: "generic/platform=iOS Simulator"
-        case .anyIOSDevice: "generic/platform=iOS"
-        case .anySimulator(let platform): "generic/platform=\(platform.rawValue)"
-        case .simulator(let udid, let platform): "platform=\(platform.rawValue),id=\(udid)"
-        case .device(let udid): "platform=iOS,id=\(udid)"
-        case .macOS: "platform=macOS"
-        case .custom(let value): value
+        case .anyIOSSimulator: .generic(platform: .iOSSimulator)
+        case .anyIOSDevice: .generic(platform: .iOS)
+        case .anySimulator(let platform): .generic(platform: platform.destinationPlatform)
+        case .simulator(let udid, let platform): .id(platform: platform.destinationPlatform, id: udid)
+        case .device(let udid): .id(platform: .iOS, id: udid)
+        case .macOS: .macOS()
+        case .custom(let value): XcodeBuildDestinationSpecifier(value)
         }
     }
 }
@@ -187,7 +200,7 @@ public struct XcodeBuilder: Sendable {
         case nil: break
         }
         xcodebuild = xcodebuild.option(.scheme(request.scheme)).option(.configuration(request.configuration))
-        if let destination = request.destination { xcodebuild = xcodebuild.option(.destination(destination.specifier)) }
+        if let destination = request.destination { xcodebuild = xcodebuild.option(.destination(destination.buildSpecifier)) }
         if let sdk = request.sdk { xcodebuild = xcodebuild.option(.sdk(sdk)) }
         if let path = request.derivedDataPath { xcodebuild = xcodebuild.option(.derivedDataPath(path)) }
         if let path = request.resultBundlePath { xcodebuild = xcodebuild.option(.resultBundlePath(path)) }
@@ -269,8 +282,10 @@ public struct XcodeBuilder: Sendable {
 
     /// `xcodebuild -exportArchive`, writing `options` to a temporary plist.
     ///
-    /// - Parameter additionalOptions: Passed through unchanged, e.g. `-allowProvisioningUpdates` and
-    ///   App Store Connect authentication-key options for automatic signing.
+    /// - Parameter additionalOptions: Passed through unchanged after the export arguments, e.g.
+    ///   `-allowProvisioningUpdates` and App Store Connect authentication-key options for automatic
+    ///   signing. `-scheme` and `-derivedDataPath`, which `xcodebuild -exportArchive` rejects, are
+    ///   left out.
     public func exportArchive(
         archivePath: String,
         exportPath: String,

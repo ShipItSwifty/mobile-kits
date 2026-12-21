@@ -87,7 +87,7 @@ struct TestRunnerTests {
             return ShellOutput(stdout: "BUILD FAILED\n", exitCode: 1)
         }
         let runner = GradleTestRunner(shell: ShellContext(executor: executor), timeout: .seconds(90))
-        _ = try? await runner.run(task: GradleTask.custom(":app:test"), in: GradleProject(directory: scratch.url.path))
+        _ = try? await runner.run(task: GradleTask(":app:test"), in: GradleProject(directory: scratch.url.path))
         #expect(applied.withLock { $0 } == .seconds(90))
 
         let hung = MockExecutor { command, _ in
@@ -96,7 +96,7 @@ struct TestRunnerTests {
         }
         do {
             _ = try await GradleTestRunner(shell: ShellContext(executor: hung), timeout: .seconds(90))
-                .run(task: GradleTask.custom(":app:test"), in: GradleProject(directory: scratch.url.path))
+                .run(task: GradleTask(":app:test"), in: GradleProject(directory: scratch.url.path))
             Issue.record("A hung command must not look like a finished run")
         } catch MobileKitError.timedOut(_, let seconds) {
             #expect(seconds == 90)
@@ -151,7 +151,7 @@ struct TestRunnerTests {
             ShellOutput(stdout: "> Task :app:testDebugUnitTest NO-SOURCE\nBUILD SUCCESSFUL\n", exitCode: 0)
         }
         let execution = try await GradleTestRunner(shell: ShellContext(executor: executor)).run(
-            task: GradleTask.custom(":app:testDebugUnitTest"), in: GradleProject(directory: scratch.url.path))
+            task: GradleTask(":app:testDebugUnitTest"), in: GradleProject(directory: scratch.url.path))
         #expect(execution.status == .notExecuted(reason: ":app:testDebugUnitTest had no tests to run"))
         #expect(!execution.run.hasResults)
     }
@@ -166,7 +166,7 @@ struct TestRunnerTests {
             let executor = MockExecutor { _, _ in ShellOutput(stdout: stdout, exitCode: code) }
             await #expect(throws: TestExecutionFailure.self) {
                 try await GradleTestRunner(shell: ShellContext(executor: executor)).run(
-                    task: GradleTask.custom(":app:testDebugUnitTest"), in: GradleProject(directory: scratch.url.path))
+                    task: GradleTask(":app:testDebugUnitTest"), in: GradleProject(directory: scratch.url.path))
             }
         }
     }
@@ -181,7 +181,7 @@ struct TestRunnerTests {
         let executor = MockExecutor { _, _ in ShellOutput(stdout: "BUILD SUCCESSFUL\n", exitCode: 0) }
         await #expect(throws: TestExecutionFailure.self) {
             try await GradleTestRunner(shell: ShellContext(executor: executor)).run(
-                task: GradleTask.custom(":app:testDebugUnitTest"), in: GradleProject(directory: scratch.url.path))
+                task: GradleTask(":app:testDebugUnitTest"), in: GradleProject(directory: scratch.url.path))
         }
     }
 
@@ -199,8 +199,8 @@ struct TestRunnerTests {
         defer { try? scratch.remove() }
         let events = try Data(contentsOf: Self.fixtures.appending(path: "swift-testing-events/nested-suites.jsonl"))
         let executor = MockExecutor { command, _ in
-            let index = try #require(command.arguments.firstIndex(of: "--event-stream-output-path"))
-            try events.write(to: URL(fileURLWithPath: command.arguments[index + 1]))
+            let option = try #require(command.arguments.first { $0.hasPrefix("--event-stream-output-path=") })
+            try events.write(to: URL(fileURLWithPath: String(option.dropFirst("--event-stream-output-path=".count))))
             return ShellOutput(exitCode: 1)
         }
         let execution = try await SwiftPMTestRunner(shell: ShellContext(executor: executor))

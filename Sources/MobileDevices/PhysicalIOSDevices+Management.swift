@@ -22,7 +22,7 @@ extension PhysicalIOSDeviceManager {
     ) async throws -> DeviceCtlResponse {
         logger.info("Installing profiles on device", metadata: ["udid": "\(udid)", "count": "\(paths.count)"])
         let response = try await perform(
-            DeviceCtl(context: shell).installProfiles(paths, device: udid, type: type, replaceExisting: replaceExisting),
+            DeviceCtl(context: shell).installProfiles(device: udid, paths: paths, type: type, replaceExisting: replaceExisting),
             operation: "profile.install", device: udid)
         logger.info("Installed profiles on device", metadata: ["udid": "\(udid)"])
         return response
@@ -49,7 +49,7 @@ extension PhysicalIOSDeviceManager {
     ) async throws {
         logger.info("Removing profiles from device", metadata: ["udid": "\(udid)", "count": "\(identifiers.count)"])
         try await perform(
-            DeviceCtl(context: shell).removeProfiles(identifiers, device: udid, type: type, forceRemoval: forceRemoval),
+            DeviceCtl(context: shell).removeProfiles(device: udid, identifiers: identifiers, type: type, forceRemoval: forceRemoval),
             operation: "profile.remove", device: udid)
         logger.info("Removed profiles from device", metadata: ["udid": "\(udid)"])
     }

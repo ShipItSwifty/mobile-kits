@@ -141,7 +141,7 @@ struct IOSXCResultTestParserTests {
             }
             if command.arguments.contains("test-details") {
                 detailCalls.withLock { $0 += 1 }
-                let id = command.arguments[(command.arguments.firstIndex(of: "--test-id") ?? 0) + 1]
+                let id = command.arguments.first { $0.hasPrefix("--test-id=") }.map { $0.dropFirst("--test-id=".count) } ?? ""
                 return .init(
                     stdout: """
                         {"testRuns":[{"nodeType":"Test Plan Configuration","name":"English","result":"Failed","children":[{"nodeType":"Failure Message","name":"failed \(id)"}]},{"nodeType":"Test Plan Configuration","name":"German","result":"Passed"}]}

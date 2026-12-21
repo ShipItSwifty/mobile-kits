@@ -1,5 +1,5 @@
 {
-  "originHash" : "bbd9ae139c9cd56818533b462a9c9fd560cfea5d7f4b8ce58249f29ac015d793",
+  "originHash" : "078ed2767ae633261ef8cce901afa93e52b9723f1df60d8ff4aead055c3b1137",
   "pins" : [
     {
       "identity" : "cli-wrappers",
@@ -7,7 +7,7 @@
       "location" : "https://github.com/ShipItSwifty/cli-wrappers.git",
       "state" : {
         "branch" : "main",
-        "revision" : "ccd3a271b1f3cfcdcc949a75500fd8b0ce4ea929"
+        "revision" : "8153744eee1b3d7ac25b9ef9a9732152adc17ac3"
       }
     },
     {

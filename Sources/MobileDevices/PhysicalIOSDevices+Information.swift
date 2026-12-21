@@ -69,6 +69,9 @@ extension PhysicalIOSDeviceManager {
     /// Asks the device to render an installed app's icon and, with `destination`, writes the PNG there.
     ///
     /// The device returns only the sizes it supports, so the result describes what it rendered.
+    /// Give `bundleID` or `appPath`; when both are given the app at `appPath` is used.
+    ///
+    /// - Throws: ``MobileKitError/invalidRequest(_:)`` when neither `bundleID` nor `appPath` is given.
     public func appIcon(
         on udid: String,
         bundleID: String? = nil,
@@ -79,10 +82,19 @@ extension PhysicalIOSDeviceManager {
         scale: Double? = nil,
         destination: String? = nil
     ) async throws -> CoreDeviceAppIcon {
+        let app: DeviceCtlAppReference
+        if let appPath {
+            app = .path(appPath)
+        } else if let bundleID {
+            app = .bundleID(bundleID)
+        } else {
+            logger.error("App icon requested without an app", metadata: ["udid": "\(udid)"])
+            throw MobileKitError.invalidRequest("An app icon needs a bundle identifier or an app path")
+        }
         let response = try await perform(
             DeviceCtl(context: shell).appIcon(
-                device: udid, bundleID: bundleID, appPath: appPath, allowPlaceholder: allowPlaceholder, width: width, height: height,
-                scale: scale, destination: destination),
+                device: udid, app: app, allowPlaceholder: allowPlaceholder, width: width, height: height, scale: scale,
+                destination: destination),
             operation: "info.appIcon", device: udid)
         return CoreDeviceAppIcon.parse(response.result, destination: destination)
     }

@@ -12,7 +12,7 @@ extension PhysicalIOSDeviceManager {
     public func simulateLocation(latitude: Double, longitude: Double, on udid: String) async throws {
         logger.info("Simulating device location", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).simulateLocation(latitude: latitude, longitude: longitude, device: udid),
+            DeviceCtl(context: shell).simulateLocation(device: udid, latitude: latitude, longitude: longitude),
             operation: "simulate.location.coordinate", device: udid)
         logger.info("Simulated device location", metadata: ["udid": "\(udid)"])
     }
@@ -36,7 +36,7 @@ extension PhysicalIOSDeviceManager {
     public func simulateLocationRoute(_ route: CoreDeviceLocationRoute, on udid: String) async throws {
         logger.info("Simulating device location route", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).simulateLocationRoute(route, device: udid),
+            DeviceCtl(context: shell).simulateLocationRoute(device: udid, route),
             operation: "simulate.location.route", device: udid)
         logger.info("Started device location route", metadata: ["udid": "\(udid)"])
     }
@@ -45,7 +45,7 @@ extension PhysicalIOSDeviceManager {
     public func simulateLocationScenario(_ nameOrFile: String, on udid: String) async throws {
         logger.info("Simulating device location scenario", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).simulateLocationScenario(nameOrFile, device: udid),
+            DeviceCtl(context: shell).simulateLocationScenario(device: udid, scenario: nameOrFile),
             operation: "simulate.location.scenario", device: udid)
         logger.info("Started device location scenario", metadata: ["udid": "\(udid)"])
     }
@@ -56,7 +56,7 @@ extension PhysicalIOSDeviceManager {
     public func overrideStatusBar(_ override: CoreDeviceStatusBarOverride, on udid: String) async throws {
         logger.info("Overriding device status bar", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).overrideStatusBar(override, device: udid),
+            DeviceCtl(context: shell).overrideStatusBar(device: udid, override),
             operation: "simulate.statusBar.override", device: udid)
         logger.info("Overrode device status bar", metadata: ["udid": "\(udid)"])
     }
@@ -65,7 +65,7 @@ extension PhysicalIOSDeviceManager {
     public func applyStatusBarPreset(_ preset: CoreDeviceStatusBarPreset, on udid: String) async throws {
         logger.info("Applying device status bar preset", metadata: ["udid": "\(udid)", "preset": "\(preset.rawValue)"])
         try await perform(
-            DeviceCtl(context: shell).applyStatusBarPreset(preset, device: udid),
+            DeviceCtl(context: shell).applyStatusBarPreset(device: udid, preset),
             operation: "simulate.statusBar.preset", device: udid)
         logger.info("Applied device status bar preset", metadata: ["udid": "\(udid)"])
     }
@@ -92,7 +92,7 @@ extension PhysicalIOSDeviceManager {
     public func simulateBiometrics(_ outcome: CoreDeviceBiometricOutcome, on udid: String) async throws {
         logger.info("Simulating device biometric event", metadata: ["udid": "\(udid)", "outcome": "\(outcome.rawValue)"])
         try await perform(
-            DeviceCtl(context: shell).simulateBiometrics(outcome, device: udid), operation: "simulate.biometrics", device: udid)
+            DeviceCtl(context: shell).simulateBiometrics(device: udid, outcome), operation: "simulate.biometrics", device: udid)
         logger.info("Simulated device biometric event", metadata: ["udid": "\(udid)"])
     }
 }

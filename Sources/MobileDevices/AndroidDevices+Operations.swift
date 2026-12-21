@@ -8,7 +8,9 @@ public struct AndroidLaunchOptions: Sendable, Equatable {
     /// The activity to start: `.MainActivity`, `com.example.Main`, or a full `package/class`
     /// component. `nil` resolves the MAIN/LAUNCHER activity.
     public var activity: String?
-    /// Launch arguments. One goes as `--es arg <value>`, several as one `--esa args a,b,c`.
+    /// Launch arguments. One goes as `--es arg <value>`; several go as one `--es args <json>` string
+    /// extra holding a JSON array of strings, so commas and empty values arrive unchanged. See
+    /// ``AndroidDeviceManager/amStartArguments(component:arguments:environment:clearTop:)``.
     public var arguments: [String]
     /// Passed as `--es KEY VALUE` extras, sorted by key; Android apps have no process environment.
     public var environment: [String: String]
@@ -89,7 +91,7 @@ extension AndroidDeviceManager {
     /// `am start -a android.intent.action.VIEW -d <url>`: opens a URL or deep link.
     public func openURL(_ url: String, on serial: String) async throws {
         logger.info("Opening URL", metadata: ["serial": "\(serial)"])
-        try await ToolRunner.run(adb(serial).amStartViewURL(url), timeout: .seconds(30))
+        try await ToolRunner.run(adb(serial).amStartActivity(.view(url: url)), timeout: .seconds(30))
     }
 
     // MARK: - Port forwarding
@@ -97,13 +99,13 @@ extension AndroidDeviceManager {
     /// `adb forward tcp:<local> tcp:<remote>`.
     public func forwardPort(local: Int, remote: Int, on serial: String) async throws {
         logger.info("Forwarding port", metadata: ["serial": "\(serial)", "local": "\(local)", "remote": "\(remote)"])
-        try await ToolRunner.run(adb(serial).forwardTCP(localPort: local, remotePort: remote), timeout: .seconds(30))
+        try await ToolRunner.run(adb(serial).forward(local: .tcp(local), remote: .tcp(remote)), timeout: .seconds(30))
     }
 
     /// `adb forward --remove tcp:<local>`.
     public func removeForward(local: Int, on serial: String) async throws {
         logger.info("Removing port forward", metadata: ["serial": "\(serial)", "local": "\(local)"])
-        try await ToolRunner.run(adb(serial).removeForwardTCP(localPort: local), timeout: .seconds(30))
+        try await ToolRunner.run(adb(serial).removeForward(local: .tcp(local)), timeout: .seconds(30))
     }
 
     // MARK: - Capture
@@ -117,16 +119,16 @@ extension AndroidDeviceManager {
         logger.info("Capturing screenshot", metadata: ["serial": "\(serial)"])
         let timeout = Duration.seconds(20)
         do {
-            try await ToolRunner.run(adb(serial).screencap(remotePath: remotePath), timeout: timeout)
-            try await ToolRunner.run(adb(serial).pull(remote: remotePath, local: localPath), timeout: timeout)
+            try await ToolRunner.run(adb(serial).screencap(path: remotePath, png: true), timeout: timeout)
+            try await ToolRunner.run(adb(serial).pull(remote: [remotePath], local: localPath), timeout: timeout)
         } catch {
             logger.error("Screenshot failed", metadata: ["serial": "\(serial)", "error": "\(error)"])
-            _ = try? await ToolRunner.capture(adb(serial).shell("rm -f \(remotePath)"), timeout: timeout)
+            _ = try? await ToolRunner.capture(adb(serial).removeFile(path: remotePath, force: true), timeout: timeout)
             try? FileManager.default.removeItem(atPath: localPath)
             throw error
         }
         defer { try? FileManager.default.removeItem(atPath: localPath) }
-        try await ToolRunner.run(adb(serial).shell("rm -f \(remotePath)"), timeout: timeout)
+        try await ToolRunner.run(adb(serial).removeFile(path: remotePath, force: true), timeout: timeout)
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: localPath))
             logger.info("Captured screenshot", metadata: ["serial": "\(serial)", "bytes": "\(data.count)"])
@@ -153,18 +155,18 @@ extension AndroidDeviceManager {
             throw MobileKitError.invalidRequest("A recording is already active for \(serial).")
         }
         logger.info("Starting screen recording", metadata: ["serial": "\(serial)"])
-        let command = adb(serial).screenrecord(remotePath: remotePath)
+        let command = adb(serial).screenrecord(path: remotePath)
         let process: any SpawnedProcess
         do {
             // Boot completion can precede emulated storage mounting on a cold device.
             let parent = (remotePath as NSString).deletingLastPathComponent
             _ = try await Poller(timeout: readinessTimeout, interval: .milliseconds(100)).until("recording storage readiness") {
                 let result = try await ToolRunner.capture(
-                    adb(serial).shell("test -d \(Self.shellQuoted(parent.isEmpty ? "." : parent))"), timeout: .seconds(5))
+                    adb(serial).shell(.arguments(["test", "-d", parent.isEmpty ? "." : parent])), timeout: .seconds(5))
                 return result.exitCode == 0 ? true : nil
             }
             // A previous output must not make the readiness check succeed before this encoder starts.
-            try await ToolRunner.run(adb(serial).shell("rm -f \(Self.shellQuoted(remotePath))"), timeout: .seconds(10))
+            try await ToolRunner.run(adb(serial).removeFile(path: remotePath, force: true), timeout: .seconds(10))
             process = try await command.spawn(captureOutput: true, teardown: .interruptThenTerminate)
         } catch {
             await recordings.cancel(serial: serial)
@@ -179,13 +181,13 @@ extension AndroidDeviceManager {
             // point kills it without producing a movie, so return only once it has opened output.
             _ = try await Poller(timeout: readinessTimeout, interval: .milliseconds(100)).until("screen recording readiness") {
                 let result = try await ToolRunner.capture(
-                    adb(serial).shell("test -s \(Self.shellQuoted(remotePath))"), timeout: .seconds(5))
+                    adb(serial).shell(.arguments(["test", "-s", remotePath])), timeout: .seconds(5))
                 return result.exitCode == 0 ? true : nil
             }
         } catch {
             logger.error("Screen recording did not become ready", metadata: ["serial": "\(serial)"])
             await recordings.cancel(serial: serial)
-            _ = try? await ToolRunner.capture(adb(serial).shellPkill(process: "screenrecord"), timeout: .seconds(5))
+            _ = try? await ToolRunner.capture(adb(serial).shellPkill(signal: .interrupt, process: "screenrecord"), timeout: .seconds(5))
             let output = await RecordingProcess.waitForExit(process, timeout: .seconds(5))
             if output.exitCode != 0 && output.exitCode != 130 {
                 throw MobileKitError.commandFailed(
@@ -196,7 +198,7 @@ extension AndroidDeviceManager {
         }
         if await !recordings.attach(process, serial: serial) {
             // stopRecording ran while the process was starting.
-            _ = try? await ToolRunner.capture(adb(serial).shellPkill(process: "screenrecord"), timeout: .seconds(5))
+            _ = try? await ToolRunner.capture(adb(serial).shellPkill(signal: .interrupt, process: "screenrecord"), timeout: .seconds(5))
             _ = await RecordingProcess.waitForExit(process, timeout: .seconds(5))
         }
         logger.info("Started screen recording", metadata: ["serial": "\(serial)"])
@@ -210,7 +212,7 @@ extension AndroidDeviceManager {
         if let process = await recordings.remove(serial: serial) {
             // Interrupt screenrecord on the device. Interrupting the host adb client instead
             // disconnects its shell and can kill the encoder before it finalizes the MP4.
-            _ = try? await ToolRunner.capture(adb(serial).shellPkill(process: "screenrecord"), timeout: .seconds(30))
+            _ = try? await ToolRunner.capture(adb(serial).shellPkill(signal: .interrupt, process: "screenrecord"), timeout: .seconds(30))
             let output = await RecordingProcess.waitForExit(process, timeout: timeout)
             // adb may report the remote SIGINT as 128 + SIGINT even after screenrecord finalized.
             if output.exitCode != 0 && output.exitCode != 130 {
@@ -222,7 +224,7 @@ extension AndroidDeviceManager {
             logger.info("Stopped screen recording", metadata: ["serial": "\(serial)"])
             return
         }
-        try await ToolRunner.run(adb(serial).shellPkill(process: "screenrecord"), timeout: .seconds(30))
+        try await ToolRunner.run(adb(serial).shellPkill(signal: .interrupt, process: "screenrecord"), timeout: .seconds(30))
         logger.info("Stopped untracked screen recording", metadata: ["serial": "\(serial)"])
     }
 }

@@ -43,6 +43,37 @@ struct SimulatorConfigurationTests {
             ])
     }
 
+    @Test("Reset carries a bundle identifier when given one")
+    func privacyResetOneApp() async throws {
+        let log = CommandLog()
+        try await manager(log: log).privacy(.reset, service: "location", bundleID: "com.example.app", on: "U")
+        #expect(log.all == [["xcrun", "simctl", "privacy", "U", "reset", "location", "com.example.app"]])
+    }
+
+    @Test(
+        "Granting or revoking without a bundle identifier throws invalidRequest and runs nothing",
+        arguments: [
+            SimulatorPrivacyAction.grant, .revoke,
+        ])
+    func privacyNeedsBundleID(action: SimulatorPrivacyAction) async throws {
+        let log = CommandLog()
+        await #expect(
+            throws: MobileKitError.invalidRequest("simctl privacy \(action.rawValue) needs the bundle identifier of the app")
+        ) {
+            try await manager(log: log).privacy(action, service: "camera", on: "U")
+        }
+        #expect(log.all.isEmpty)
+    }
+
+    @Test("An empty bundle identifier throws invalidRequest for every action and runs nothing", arguments: SimulatorPrivacyAction.allCases)
+    func privacyRejectsEmptyBundleID(action: SimulatorPrivacyAction) async throws {
+        let log = CommandLog()
+        await #expect(throws: MobileKitError.invalidRequest("simctl privacy \(action.rawValue) needs a non-empty bundle identifier")) {
+            try await manager(log: log).privacy(action, service: "camera", bundleID: "", on: "U")
+        }
+        #expect(log.all.isEmpty)
+    }
+
     @Test("Location set and clear")
     func location() async throws {
         let log = CommandLog()

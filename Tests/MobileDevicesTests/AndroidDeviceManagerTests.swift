@@ -33,7 +33,7 @@ struct AndroidDeviceManagerTests {
     func waitForBoot() async throws {
         let calls = Mutex(0)
         let executor = MockExecutor { command, _ in
-            #expect(command.arguments == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"])
+            #expect(command.arguments == ["-s", "emulator-5554", "shell", "getprop", "--", "sys.boot_completed"])
             let count = calls.withLock { value in
                 value += 1
                 return value

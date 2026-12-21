@@ -60,7 +60,7 @@ struct GradleOutputSelectionMetadataTests {
     func usesSuppliedMetadata() {
         let file = URL(fileURLWithPath: "/nonexistent/app/build/outputs/apk/free/debug/output-metadata.json")
         let selection = GradleOutputSelection(
-            tasks: [GradleTask.custom(":app:assembleFreeDebug")], module: "/nonexistent/app", root: "/nonexistent")
+            tasks: [GradleTask(":app:assembleFreeDebug")], module: "/nonexistent/app", root: "/nonexistent")
         #expect(selection.includes(file, fresh: false, metadata: ["variantName": "freeDebug"]))
         #expect(!selection.includes(file, fresh: false, metadata: ["variantName": "paidRelease"]))
     }

@@ -107,7 +107,7 @@ extension PhysicalIOSDeviceManager {
         logger.info("Copying files to device", metadata: ["udid": "\(udid)", "count": "\(sources.count)"])
         let response = try await perform(
             DeviceCtl(context: shell).copyToDevice(
-                sources: sources, device: udid, domain: domain, destination: destination, options: options),
+                device: udid, sources: sources, domain: domain, destination: destination, options: options),
             operation: "copy.to", device: udid, timeout: timeout)
         logger.info("Copied files to device", metadata: ["udid": "\(udid)"])
         return response
@@ -129,7 +129,7 @@ extension PhysicalIOSDeviceManager {
         logger.info("Copying files from device", metadata: ["udid": "\(udid)"])
         let response = try await perform(
             DeviceCtl(context: shell).copyFromDevice(
-                source: source, device: udid, domain: domain, destination: destination, options: options),
+                device: udid, source: source, domain: domain, destination: destination, options: options),
             operation: "copy.from", device: udid, timeout: timeout)
         logger.info("Copied files from device", metadata: ["udid": "\(udid)"])
         return response

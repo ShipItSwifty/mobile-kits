@@ -236,6 +236,18 @@ struct FrameworkBuilderTests {
             ])
     }
 
+    @Test("A Flutter executable with a prefix runs the executable first, as in fvm flutter")
+    func flutterCommandLine() async throws {
+        let executor = MockExecutor { _, _ in ShellOutput(stdout: "", exitCode: 0) }
+        let shell = ShellContext(executor: executor)
+        try await FlutterBuilder(shell: shell, executable: ("fvm", ["flutter"])).fetchDependencies(in: "/f")
+        try await FlutterBuilder(shell: shell).fetchDependencies(in: "/f")
+        let commands = executor.recordedCommands
+        #expect(commands.map(\.executableName) == ["fvm", "flutter"])
+        #expect(commands.first?.arguments == ["flutter", "pub", "get"])
+        #expect(commands.last?.arguments == ["pub", "get"])
+    }
+
     @Test("Bazel outputs and test results come from the build event stream")
     func buildEventStream() {
         let stream = BuildEventStream.parse(

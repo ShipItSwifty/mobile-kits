@@ -10,6 +10,16 @@ public enum SimulatorImageFormat: String, Sendable, CaseIterable {
     case tiff
     case bmp
     case gif
+
+    var simctlType: SimctlScreenshotType {
+        switch self {
+        case .png: .png
+        case .jpeg: .jpeg
+        case .tiff: .tiff
+        case .bmp: .bmp
+        case .gif: .gif
+        }
+    }
 }
 
 extension SimulatorManager {
@@ -29,7 +39,7 @@ extension SimulatorManager {
         defer { try? FileManager.default.removeItem(atPath: path) }
         logger.debug("Capturing simulator screenshot", metadata: ["udid": "\(udid)", "format": "\(format.rawValue)"])
         try await ToolRunner.run(
-            Simctl(context: shell).io(udid, command: "screenshot", arguments: ["--type=\(format.rawValue)", path]),
+            Simctl(context: shell).io(device: udid, .screenshot(path: path, type: format.simctlType)),
             timeout: timeout
         )
         do {
@@ -53,7 +63,7 @@ extension SimulatorManager {
     public func startRecording(on udid: String, to outputPath: String) async throws -> Int32 {
         logger.info("Starting simulator recording", metadata: ["udid": "\(udid)"])
         let recorder = Simctl(context: shell).io(
-            udid, command: "recordVideo", arguments: ["--codec=h264", "--force", outputPath]
+            device: udid, .recordVideo(path: outputPath, codec: .h264, force: true)
         )
         let process: any SpawnedProcess
         do {

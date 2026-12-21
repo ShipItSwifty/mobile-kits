@@ -153,7 +153,7 @@ public struct PhysicalIOSDeviceManager: Sendable {
     public func install(appAt path: String, on udid: String, columns: CoreDeviceColumnOptions = .init()) async throws -> DeviceCtlResponse {
         logger.info("Installing app on device", metadata: ["udid": "\(udid)"])
         let response = try await perform(
-            DeviceCtl(context: shell).install(appPath: path, device: udid, columns: columns),
+            DeviceCtl(context: shell).install(device: udid, path: path, columns: columns),
             operation: "install.app", device: udid, timeout: .seconds(600))
         logger.info("Installed app on device", metadata: ["udid": "\(udid)"])
         return response
@@ -163,7 +163,7 @@ public struct PhysicalIOSDeviceManager: Sendable {
     public func uninstall(bundleID: String, from udid: String) async throws {
         logger.info("Uninstalling app from device", metadata: ["udid": "\(udid)"])
         try await perform(
-            DeviceCtl(context: shell).uninstall(bundleID: bundleID, device: udid),
+            DeviceCtl(context: shell).uninstall(device: udid, bundleID: bundleID),
             operation: "uninstall.app", device: udid, timeout: .seconds(120))
         logger.info("Uninstalled app from device", metadata: ["udid": "\(udid)"])
     }
@@ -191,7 +191,7 @@ public struct PhysicalIOSDeviceManager: Sendable {
         logger.info("Launching app on device", metadata: ["udid": "\(udid)"])
         let response = try await perform(
             DeviceCtl(context: shell).launch(
-                bundleID: bundleID, device: udid, terminateExisting: terminateExisting, startStopped: startStopped,
+                device: udid, bundleID: bundleID, terminateExisting: terminateExisting, startStopped: startStopped,
                 environment: environment, payloadURL: payloadURL, options: options, arguments: arguments),
             operation: "process.launch", device: udid, timeout: .seconds(120))
         guard let process = CoreDeviceLaunchedProcess.parse(response.result) else {
@@ -225,7 +225,7 @@ public struct PhysicalIOSDeviceManager: Sendable {
             return
         }
         logger.info("Terminating app on device", metadata: ["udid": "\(udid)", "pid": "\(pid)"])
-        try await ToolRunner.run(DeviceCtl(context: shell).signal("SIGKILL", pid: pid, device: udid), timeout: .seconds(30))
+        try await ToolRunner.run(DeviceCtl(context: shell).signal(device: udid, pid: pid, signal: .sigkill), timeout: .seconds(30))
         logger.info("Terminated app on device", metadata: ["udid": "\(udid)", "pid": "\(pid)"])
     }
 
@@ -235,7 +235,7 @@ public struct PhysicalIOSDeviceManager: Sendable {
     /// process runs until the caller tears it down.
     public func forwardPort(localPort: Int, devicePort: Int, udid: String) async throws -> any SpawnedProcess {
         logger.info("Forwarding port to device", metadata: ["udid": "\(udid)", "local": "\(localPort)", "device": "\(devicePort)"])
-        let iproxy = IProxy(context: shell).forward(localPort: localPort, devicePort: devicePort, udid: udid)
+        let iproxy = IProxy(context: shell).forward([IProxyPortMapping(localPort: localPort, devicePort: devicePort)], device: udid)
         do {
             return try await iproxy.spawn(teardown: .graceful)
         } catch let error as ShellError {
