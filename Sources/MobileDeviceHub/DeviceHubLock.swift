@@ -9,8 +9,8 @@ import Darwin
 import Glibc
 #endif
 
-/// Who holds the Device Hub lock and what they changed, so a later holder can undo a selection a
-/// killed holder left behind.
+/// Who holds the Device Hub lock and what they changed, so a later holder can undo a selection an
+/// earlier holder left behind because it was killed or could not put it back.
 ///
 /// This is an on-disk interchange format read by every tool that drives Device Hub: keep the field
 /// names and ISO-8601 dates stable.
@@ -71,7 +71,8 @@ public final class DeviceHubLock: Sendable {
     public let directory: URL
     /// How long acquiring waited.
     public let waitedSeconds: Double
-    /// An owner record found when the lock was taken. The lock was free, so its writer is gone.
+    /// An owner record found when the lock was taken. The lock was free, so its writer was killed or
+    /// kept the record for the next holder; see ``release(keepingOwnerRecord:)``.
     public let leftover: DeviceHubOwnerRecord?
 
     private let descriptor: Mutex<Int32>
@@ -142,18 +143,29 @@ public final class DeviceHubLock: Sendable {
 
     /// Removes the owner record, then releases the lock. Safe to call more than once.
     public func release() {
+        release(keepingOwnerRecord: false)
+    }
+
+    /// Releases the lock. With `keepingOwnerRecord`, the owner record stays for the next holder to
+    /// find as ``leftover``, so it can put back a selection this one could not. Safe to call more
+    /// than once; only the first call has an effect.
+    public func release(keepingOwnerRecord: Bool) {
         descriptor.withLock { file in
             guard file >= 0 else { return }
-            do {
-                try FileManager.default.removeItem(at: ownerURL)
-            } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                logger.debug("No Device Hub owner record to remove")
-            } catch {
-                logger.error("Could not remove the Device Hub owner record", metadata: ["error": "\(error)"])
-            }
+            if !keepingOwnerRecord { removeOwner() }
             _ = flock(file, LOCK_UN)
             close(file)
             file = -1
+        }
+    }
+
+    private func removeOwner() {
+        do {
+            try FileManager.default.removeItem(at: ownerURL)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            logger.debug("No Device Hub owner record to remove")
+        } catch {
+            logger.error("Could not remove the Device Hub owner record", metadata: ["error": "\(error)"])
         }
     }
 

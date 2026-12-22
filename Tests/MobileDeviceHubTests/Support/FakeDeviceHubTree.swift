@@ -1,4 +1,5 @@
 import Foundation
+import MobileCore
 import Synchronization
 
 @testable import MobileDeviceHub
@@ -20,6 +21,7 @@ final class FakeDeviceHubTree: AccessibilityTree {
         var devices: [Device]
         var selected: String?
         var mainWindowOpen = true
+        var sidebarHidden = false
         /// UDIDs left out of the sidebar, as a search or filter would.
         var hiddenRows: Set<String> = []
         /// UDIDs with a compact window open.
@@ -36,9 +38,23 @@ final class FakeDeviceHubTree: AccessibilityTree {
         var selectFailures: [AXFailure] = []
         /// When true, `select` is recorded but changes nothing.
         var ignoresSelect = false
+        /// The File menu's items; "New Window" opens the main window when pressed.
+        var fileMenu = ["New Simulator", "New Window", "Close"]
+        /// When false, "New Window" is recorded but opens nothing.
+        var newWindowOpens = true
+        var newWindowFailures: [AXFailure] = []
+        /// Whether the next selection lands but is answered with a timeout.
+        var selectUnacknowledged = false
+        /// How long Device Hub does not answer after the next selection.
+        var hangAfterSelect: TimeInterval = 0
+        /// How long the title stays on "Loading…" after a selection, with every call answered.
+        var loadingAfterSelect: TimeInterval = 0
+        var hungUntil: Date?
+        var loadingUntil: Date?
         /// Applied after every press.
         var selectionAfterPress: String?
 
+        var menuPresses: [String] = []
         var presses: [(udid: String, index: Int)] = []
         var selects: [String] = []
         var resets = 0
@@ -46,6 +62,10 @@ final class FakeDeviceHubTree: AccessibilityTree {
     }
 
     enum Node: Hashable {
+        case menuBar
+        case menuBarItem
+        case menu
+        case menuItem(String)
         case mainWindow
         case compactWindow(String)
         case group
@@ -64,7 +84,10 @@ final class FakeDeviceHubTree: AccessibilityTree {
 
     private let state: Mutex<(model: Model, nodes: [Int: Node], next: Int)>
 
-    init(_ model: Model) {
+    private let clock: SteppedClock
+
+    init(_ model: Model, clock: SteppedClock = SteppedClock()) {
+        self.clock = clock
         state = Mutex((model, [:], 0))
     }
 
@@ -80,6 +103,10 @@ final class FakeDeviceHubTree: AccessibilityTree {
 
     // MARK: - AccessibilityTree
 
+    func menuBar() async throws -> AXHandle? {
+        try call { state in Self.handle(for: .menuBar, in: &state) }
+    }
+
     func windows() async throws -> [AXHandle] {
         try call { state in
             var nodes: [Node] = state.model.mainWindowOpen ? [.mainWindow] : []
@@ -93,8 +120,12 @@ final class FakeDeviceHubTree: AccessibilityTree {
             let node = try Self.node(element, in: state)
             let children: [Node]
             switch node {
+            case .menuBar: children = [.menuBarItem]
+            case .menuBarItem: children = [.menu]
+            case .menu: children = state.model.fileMenu.map { .menuItem($0) }
+            case .menuItem: children = []
             case .mainWindow: children = [.group, .toolbar]
-            case .group: children = [.outline, .actionBar(state.model.selected)]
+            case .group: children = (state.model.sidebarHidden ? [] : [.outline]) + [.actionBar(state.model.selected)]
             case .outline: children = Self.rowNodes(state.model)
             case .row(let udid): children = [.cell(udid)]
             case .toolbar: children = [.decoy]
@@ -151,11 +182,28 @@ final class FakeDeviceHubTree: AccessibilityTree {
             if !state.model.selectFailures.isEmpty { throw state.model.selectFailures.removeFirst() }
             state.model.selects.append(udid)
             if !state.model.ignoresSelect { state.model.selected = udid }
+            if state.model.hangAfterSelect > 0 {
+                state.model.hungUntil = clock.now.addingTimeInterval(state.model.hangAfterSelect)
+                state.model.hangAfterSelect = 0
+            }
+            if state.model.loadingAfterSelect > 0 {
+                state.model.loadingUntil = clock.now.addingTimeInterval(state.model.loadingAfterSelect)
+            }
+            if state.model.selectUnacknowledged {
+                state.model.selectUnacknowledged = false
+                throw AXFailure.cannotComplete
+            }
         }
     }
 
     func press(_ button: AXHandle) async throws {
         try call { state in
+            if case .menuItem(let title) = try Self.node(button, in: state) {
+                state.model.menuPresses.append(title)
+                if title == "New Window", state.model.newWindowOpens { state.model.mainWindowOpen = true }
+                if !state.model.newWindowFailures.isEmpty { throw state.model.newWindowFailures.removeFirst() }
+                return
+            }
             guard case .pose(let udid, let index) = try Self.node(button, in: state) else { throw AXFailure.other(-25_200) }
             if !state.model.pressFailures.isEmpty {
                 throw state.model.pressFailures.removeFirst()
@@ -178,6 +226,8 @@ final class FakeDeviceHubTree: AccessibilityTree {
         try state.withLock { state in
             state.model.calls += 1
             if !state.model.failures.isEmpty { throw state.model.failures.removeFirst() }
+            if let until = state.model.hungUntil, clock.now < until { throw AXFailure.cannotComplete }
+            if let until = state.model.loadingUntil, clock.now >= until { state.model.loadingUntil = nil }
             return try body(&state)
         }
     }
@@ -199,6 +249,10 @@ final class FakeDeviceHubTree: AccessibilityTree {
 
     private static func role(_ node: Node) -> String {
         switch node {
+        case .menuBar: "AXMenuBar"
+        case .menuBarItem: "AXMenuBarItem"
+        case .menu: "AXMenu"
+        case .menuItem: "AXMenuItem"
         case .mainWindow, .compactWindow: "AXWindow"
         case .group, .actionBar: "AXGroup"
         case .outline: "AXOutline"
@@ -222,7 +276,12 @@ final class FakeDeviceHubTree: AccessibilityTree {
 
     private static func title(of node: Node, model: Model) -> String? {
         switch node {
+        case .menuItem(let title):
+            return title
+        case .menuBarItem:
+            return "File"
         case .mainWindow:
+            if model.loadingUntil != nil { return "Loading…" }
             if let override = model.titleOverride { return override }
             return model.devices.first { $0.udid == model.selected }.map { title($0.name) } ?? "Device Hub"
         case .compactWindow(let udid):

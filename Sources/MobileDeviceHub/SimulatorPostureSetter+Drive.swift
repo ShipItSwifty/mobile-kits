@@ -74,8 +74,7 @@ extension SimulatorPostureSetter {
 
     private func press(_ pose: DeviceHubPose, udid: String, controls: any DeviceHubPoseControls, acted: ActedFlag) async throws {
         logger.debug("Pressing", metadata: ["device": "\(udid)", "pose": "\(pose)"])
-        acted.set()
-        let report = try await controls.press(pose)
+        let report = try await controls.press(pose, onSent: { acted.set() })
         logger.debug(
             "Pressed", metadata: ["device": "\(udid)", "attempts": "\(report.attempts)", "confirmed": "\(report.confirmedByAccessibility)"])
     }

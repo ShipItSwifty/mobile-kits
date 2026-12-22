@@ -177,12 +177,16 @@ public struct DeviceHubSessionReport: Sendable, Equatable {
     public var window: DeviceHubWindowKind?
     /// Whether this session started Device Hub.
     public var launched: Bool
+    /// Whether this session opened a main window because Device Hub was running without one.
+    public var windowReopened: Bool
     /// Whether the main window's selection was changed to the target.
     public var selectionChanged: Bool
     /// Whether the earlier selection was put back; `nil` when the selection was not changed,
-    /// `false` when nothing was selected before or someone picked another device meanwhile.
+    /// `false` when nothing was selected before, someone picked another device meanwhile, or
+    /// putting it back failed.
     public var selectionRestored: Bool?
-    /// Whether a selection left on the target by a session that was killed was put back first.
+    /// Whether a selection an earlier session left behind, because it was killed or could not put it
+    /// back, was put back first.
     public var leftoverSelectionRestored: Bool
     /// How long the host lock took to take.
     public var lockWaitSeconds: Double
@@ -203,7 +207,8 @@ public struct DeviceHubSessionReport: Sendable, Equatable {
         lockWaitSeconds: Double = 0,
         accessibilityRetries: Int = 0,
         pressAttempts: Int = 0,
-        appVersion: String? = nil
+        appVersion: String? = nil,
+        windowReopened: Bool = false
     ) {
         self.window = window
         self.launched = launched
@@ -214,6 +219,7 @@ public struct DeviceHubSessionReport: Sendable, Equatable {
         self.accessibilityRetries = accessibilityRetries
         self.pressAttempts = pressAttempts
         self.appVersion = appVersion
+        self.windowReopened = windowReopened
     }
 }
 
@@ -259,6 +265,7 @@ public enum DeviceHubFailureKind: String, Sendable, CaseIterable, Hashable {
     case controlsMissing = "device_hub_controls_missing"
     /// The selection changed under the session twice.
     case selectionChanged = "device_hub_selection_changed"
+    /// The time budget ran out, before the session began or during one of its steps, or
     /// Accessibility calls kept timing out.
     case timeout = "device_hub_timeout"
     /// Device Hub answered an Accessibility call with an unexpected error.
@@ -281,7 +288,8 @@ public enum DeviceHubError: Error, Sendable, Equatable, LocalizedError {
     case controlsMissing(found: Int)
     /// Someone changed Device Hub's selection while the session worked, twice.
     case selectionChanged
-    /// A phase ran out of time; `accessibilityTimeouts` counts calls Device Hub did not answer.
+    /// The time budget ran out during `phase`; `accessibilityTimeouts` counts calls Device Hub did
+    /// not answer, `0` when it answered every one.
     case timedOut(phase: String, accessibilityTimeouts: Int)
     /// An Accessibility call failed with `code` (an `AXError`) during `phase`.
     case accessibility(code: Int32, phase: String)
@@ -338,6 +346,7 @@ public enum DeviceHubError: Error, Sendable, Equatable, LocalizedError {
         case .nameAmbiguous(let name): "Two booted simulators are named \(name)."
         case .controlsMissing(let found): "Device Hub shows \(found) pose buttons for the device, not 3 in order."
         case .selectionChanged: "Device Hub's selection changed while the session worked."
+        case .timedOut(let phase, 0): "The time budget for Device Hub ran out during \(phase)."
         case .timedOut(let phase, let timeouts): "Device Hub did not answer during \(phase) (\(timeouts) timed-out calls)."
         case .accessibility(let code, let phase): "Accessibility error \(code) during \(phase)."
         }
@@ -353,8 +362,8 @@ public protocol DeviceHubControlling: Sendable {
     /// instead of the automatic pick; `nil` picks automatically.
     func choosing(application: String?) -> any DeviceHubControlling
 
-    /// Takes the host lock, starts Device Hub in the background when it is not running, shows
-    /// `target`'s pose controls, runs `body`, then puts the earlier selection back, also when
+    /// Takes the host lock, starts Device Hub in the background when it is not running, opens its
+    /// main window in the background when it has none, shows `target`'s pose controls, runs `body`, then puts the earlier selection back, also when
     /// `body` throws or the task is cancelled.
     ///
     /// - Parameters:
@@ -367,6 +376,38 @@ public protocol DeviceHubControlling: Sendable {
         deadline: Date,
         _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
     ) async throws -> (value: T, report: DeviceHubSessionReport)
+
+    /// Like ``withPoseControls(for:deadline:_:)``, and also hands the session's report to
+    /// `sessionEnded` when the session fails, so a caller can tell that the earlier selection was
+    /// not put back.
+    ///
+    /// - Parameters:
+    ///   - target: The simulator whose pose buttons to show.
+    ///   - deadline: When the whole session must end; the restore has its own budget.
+    ///   - sessionEnded: Called once, after the restore, when a session ends, whether it succeeded or
+    ///     not. Not called when no session began: Device Hub was unavailable, busy, or did not start,
+    ///     or the deadline had passed.
+    ///   - body: Presses through the controls it is given.
+    func withPoseControls<T: Sendable>(
+        for target: DeviceHubTarget,
+        deadline: Date,
+        sessionEnded: @Sendable (DeviceHubSessionReport) -> Void,
+        _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
+    ) async throws -> (value: T, report: DeviceHubSessionReport)
+}
+
+extension DeviceHubControlling {
+    /// For a conformer that reports only sessions that succeed.
+    public func withPoseControls<T: Sendable>(
+        for target: DeviceHubTarget,
+        deadline: Date,
+        sessionEnded: @Sendable (DeviceHubSessionReport) -> Void,
+        _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
+    ) async throws -> (value: T, report: DeviceHubSessionReport) {
+        let result = try await withPoseControls(for: target, deadline: deadline, body)
+        sessionEnded(result.report)
+        return result
+    }
 }
 
 /// The pose buttons of the device a session shows.
@@ -376,4 +417,17 @@ public protocol DeviceHubPoseControls: Sendable {
     ///
     /// - Throws: ``DeviceHubError``. From the first attempt on, the device may have moved.
     func press(_ pose: DeviceHubPose) async throws -> DeviceHubPressReport
+
+    /// Like ``press(_:)``, and calls `onSent` once a press was sent, so a caller can tell a failed
+    /// check, after which the device has not moved, from a failure after which it may have.
+    /// `onSent` may be called more than once.
+    func press(_ pose: DeviceHubPose, onSent: @Sendable () -> Void) async throws -> DeviceHubPressReport
+}
+
+extension DeviceHubPoseControls {
+    /// For a conformer that cannot tell when a press is sent: counts it as sent from the start.
+    public func press(_ pose: DeviceHubPose, onSent: @Sendable () -> Void) async throws -> DeviceHubPressReport {
+        onSent()
+        return try await press(pose)
+    }
 }

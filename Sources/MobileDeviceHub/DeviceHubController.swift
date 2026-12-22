@@ -13,13 +13,14 @@ import Glibc
 /// Device Hub (bundle id ``bundleIdentifier``) is Xcode's device window and has no command-line
 /// interface, so its controls are reached through Accessibility, which macOS grants per app. A
 /// session takes a host-wide lock (``DeviceHubLock``), starts Device Hub in the background when it
-/// is not running, shows the target's controls (in a compact window already showing it, or by
-/// selecting it in the main window's sidebar), runs the caller's presses, and puts the earlier
-/// selection back.
+/// is not running, opens a main window in the background when it runs without one, shows the
+/// target's controls (in a compact window already showing it, or by selecting it in the main
+/// window's sidebar), runs the caller's presses, and puts the earlier selection back.
 ///
-/// It never raises, hides, resizes, or closes a window, never quits Device Hub, and never moves the
-/// pointer or keyboard focus. Before every press it checks that the window title still names the
-/// target, because the title is the only thing that says whose pose buttons are on screen.
+/// It never raises, hides, resizes, or closes an existing window, never quits Device Hub, and never
+/// moves the pointer or keyboard focus. A window it opened stays open. Before every press it checks
+/// that the window title still names the target, because the title is the only thing that says whose
+/// pose buttons are on screen.
 ///
 /// Only Device Hub's private layout ties this together, so anything unexpected is a named
 /// ``DeviceHubError``, never a guess.
@@ -90,6 +91,15 @@ public struct DeviceHubController: DeviceHubControlling {
         deadline: Date,
         _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
     ) async throws -> (value: T, report: DeviceHubSessionReport) {
+        try await withPoseControls(for: target, deadline: deadline, sessionEnded: { _ in }, body)
+    }
+
+    public func withPoseControls<T: Sendable>(
+        for target: DeviceHubTarget,
+        deadline: Date,
+        sessionEnded: @Sendable (DeviceHubSessionReport) -> Void,
+        _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
+    ) async throws -> (value: T, report: DeviceHubSessionReport) {
         let metadata: Logger.Metadata = ["device": "\(target.udid)"]
         let availability = await availability()
         guard availability.canControl else {
@@ -97,6 +107,7 @@ public struct DeviceHubController: DeviceHubControlling {
                 "Device Hub unavailable", metadata: metadata.merging(["reason": "\(availability.failureKind?.rawValue ?? "")"]) { $1 })
             throw DeviceHubError.unavailable(availability)
         }
+        try checkDeadline(deadline, metadata: metadata)
         let lockWait = min(timing.lockWait.timeInterval, clock.secondsLeft(until: deadline) - timing.lockReserve.timeInterval)
         logger.debug("Taking the Device Hub lock", metadata: metadata)
         let lock = try await DeviceHubLock.acquire(
@@ -106,15 +117,16 @@ public struct DeviceHubController: DeviceHubControlling {
         let app: DeviceHubApp
         let launched: Bool
         do {
+            try checkDeadline(deadline, metadata: metadata)
             (app, launched) = try await runningApp(availability, deadline: deadline)
         } catch {
-            lock.release()
+            lock.release(keepingOwnerRecord: true)
             throw error
         }
         report.launched = launched
         report.appVersion = app.version
         guard let pid = app.processIdentifier else {
-            lock.release()
+            lock.release(keepingOwnerRecord: true)
             throw DeviceHubError.launchFailed(path: app.path, reason: "no process id")
         }
         let tree = await accessibility.tree(forProcess: pid)
@@ -132,27 +144,49 @@ public struct DeviceHubController: DeviceHubControlling {
             logger.error("Could not write the Device Hub owner record", metadata: metadata.merging(["error": "\(error)"]) { $1 })
         }
         do {
-            try await session.prepare(waitForWindow: launched)
+            try await session.prepare(launched: launched)
             let value = try await body(session)
-            report.selectionRestored = await Task { await session.restore() }.value
             await finish(&report, session: session, ax: ax, lock: lock)
+            sessionEnded(report)
             return (value, report)
         } catch {
             logger.error("Device Hub session failed", metadata: metadata.merging(["error": "\(error)"]) { $1 })
-            _ = await Task { await session.restore() }.value
-            lock.release()
+            await finish(&report, session: session, ax: ax, lock: lock)
+            sessionEnded(report)
             throw error
         }
     }
 
+    /// Ends a session that has no time left before it touches Device Hub.
+    private func checkDeadline(_ deadline: Date, metadata: Logger.Metadata) throws {
+        guard clock.now() < deadline else {
+            logger.error("No time left to start a Device Hub session", metadata: metadata)
+            throw DeviceHubError.timedOut(phase: "start", accessibilityTimeouts: 0)
+        }
+    }
+
+    /// Puts the selection back, also when the task is cancelled, completes the report, and releases
+    /// the lock, leaving the owner record for the next holder when the selection was not put back.
     private func finish(
         _ report: inout DeviceHubSessionReport, session: DeviceHubSession, ax: AccessibilityCaller, lock: DeviceHubLock
     ) async {
+        let restore = await Task { await session.restore() }.value
+        report.selectionRestored = restore.reported
+        report.windowReopened = await session.windowReopened
         report.window = await session.window?.kind
         report.selectionChanged = await session.selectionChanged
         report.pressAttempts = await session.pressAttempts
         report.accessibilityRetries = ax.retryCount
-        lock.release()
+        guard let kept = await session.recordToKeep(after: restore) else {
+            lock.release()
+            return
+        }
+        do {
+            try lock.writeOwner(kept)
+        } catch {
+            logger.error("Could not write the Device Hub owner record", metadata: ["error": "\(error)"])
+        }
+        lock.release(keepingOwnerRecord: true)
     }
 
     /// The running Device Hub: the one that was running, one another process started while this
@@ -185,7 +219,7 @@ public struct DeviceHubController: DeviceHubControlling {
             logger.error("Device Hub did not start", metadata: ["error": "\(error)"])
             throw DeviceHubError.launchFailed(path: candidate.path, reason: String(describing: error))
         }
-        let launchDeadline = min(clock.now().addingTimeInterval(timing.launch.timeInterval), deadline)
+        let launchDeadline = clock.now().addingTimeInterval(timing.launch.timeInterval)
         while true {
             if let app = host.runningCopies().first(where: {
                 DeviceHubAvailability.standardized($0.path) == candidate.path && $0.processIdentifier != nil
@@ -193,7 +227,12 @@ public struct DeviceHubController: DeviceHubControlling {
                 logger.info("Device Hub started", metadata: ["pid": "\(app.processIdentifier ?? -1)"])
                 return (app, true)
             }
-            guard clock.now().addingTimeInterval(timing.poll.timeInterval) < launchDeadline else {
+            let next = clock.now().addingTimeInterval(timing.poll.timeInterval)
+            guard next < deadline else {
+                logger.error("Out of time while Device Hub started", metadata: ["version": "\(candidate.version ?? "unknown")"])
+                throw DeviceHubError.timedOut(phase: "launch", accessibilityTimeouts: 0)
+            }
+            guard next < launchDeadline else {
                 throw DeviceHubError.launchFailed(
                     path: candidate.path, reason: "it was not running \(Int(timing.launch.timeInterval))s later")
             }

@@ -176,14 +176,48 @@ struct SimulatorPostureSetterTests {
         #expect(failure.kind == .postureNotReached)
         #expect(failure.deviceHubError == .selectionChanged)
         #expect(failure.observation?.known == .opened)
+        #expect(failure.session?.selectionRestored == false)
 
         let reached = SetterHarness(.opened, script: .init(failPress: (2, .selectionChanged))) { state in
             state.staleAfterClose = [true]
         }
         let change = try await reached.set(.closed)
         #expect(change.posture == .closed)
-        #expect(change.session == nil)
+        #expect(change.session?.selectionRestored == false)
         #expect(reached.device.current.presses == [.closed])
+    }
+
+    @Test("A check that fails before the first press is not acted, and carries the session")
+    func failsBeforePress() async throws {
+        let harness = SetterHarness(.opened, script: .init(failPress: (1, .selectionChanged)))
+        let failure = try await harness.failure(.closed)
+        #expect(!failure.acted)
+        #expect(failure.kind == .deviceHub(.selectionChanged))
+        #expect(failure.session?.selectionChanged == true)
+        #expect(failure.session?.selectionRestored == false)
+
+        let stale = SetterHarness(.closed, script: .init(failPress: (1, .selectionChanged))) { $0.displayStale = true }
+        let change = try await stale.set(.closed)
+        #expect(change.recovery == .notAttempted)
+        #expect(change.session?.selectionRestored == false)
+    }
+
+    @Test("A press that was sent and then failed is acted")
+    func failsWhileSending() async throws {
+        let harness = SetterHarness(.opened, script: .init(failSentPress: (1, .accessibility(code: -25_200, phase: "press"))))
+        let failure = try await harness.failure(.closed)
+        #expect(failure.acted)
+        #expect(failure.kind == .postureNotReached)
+    }
+
+    @Test("A conformer without the newer requirements counts a press as sent and reports successes")
+    func defaultRequirements() async throws {
+        struct Controls: DeviceHubPoseControls {
+            func press(_ pose: DeviceHubPose) async throws -> DeviceHubPressReport { throw DeviceHubError.selectionChanged }
+        }
+        let acted = ActedFlag()
+        await #expect(throws: DeviceHubError.selectionChanged) { _ = try await Controls().press(.closed, onSent: { acted.set() }) }
+        #expect(acted.value)
     }
 
     @Test("Closing to a stale display presses Partially Open then Closed and reports it fixed")

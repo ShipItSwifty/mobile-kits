@@ -54,6 +54,9 @@ struct DeviceHubWindow: Sendable, Equatable {
 /// description. The middle of the identifier names the device model, so it is not pinned.
 struct DeviceHubWindowReader: Sendable {
     static let mainWindowMarker = "DeviceManagementWindow"
+    /// The File menu item that opens a main window. Matched in English only: with another language the
+    /// item is not found and nothing is pressed.
+    static let newWindowTitle = "New Window"
     static let rowPrefix = "TableRow.Device."
     static let posePrefix = "com.apple.dt.coredevicepop.actionbar.control."
     static let poseSuffix = ".poses"
@@ -125,6 +128,29 @@ struct DeviceHubWindowReader: Sendable {
             }
             let title = try await ax.read(phase) { try await $0.string(.title, of: window) }
             return DeviceHubWindow(handle: window, kind: .main, title: title, rows: try await rows(of: outline, phase: phase), buttons: [])
+        }
+        return nil
+    }
+
+    /// Whether a main window is open, with or without its sidebar.
+    func hasMainWindow(phase: DeviceHubPhase) async throws -> Bool {
+        for window in try await ax.list(phase, { try await $0.windows() }) {
+            let identifier = try await ax.read(phase) { try await $0.string(.identifier, of: window) } ?? ""
+            if identifier.contains(Self.mainWindowMarker) { return true }
+        }
+        return false
+    }
+
+    /// The menu item that opens a main window.
+    func newWindowItem(phase: DeviceHubPhase) async throws -> AXHandle? {
+        guard let bar = try await ax.read(phase, { try await $0.menuBar() }) else { return nil }
+        for barItem in try await ax.list(phase, { try await $0.children(of: bar) }) {
+            for menu in try await ax.list(phase, { try await $0.children(of: barItem) }) {
+                for item in try await ax.list(phase, { try await $0.children(of: menu) }) {
+                    let title = try await ax.read(phase) { try await $0.string(.title, of: item) }
+                    if title == Self.newWindowTitle { return item }
+                }
+            }
         }
         return nil
     }
