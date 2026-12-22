@@ -52,9 +52,16 @@ extension SimulatorPostureSetter {
             logger.debug("Display caught up on its own", metadata: metadata)
             return .reached(recheck, .none)
         }
+        // Both presses need a read-back round: starting without room for them could leave the device half open.
+        let repairBudget = 2 * (timing.readBack.timeInterval + timing.settle.timeInterval)
+        guard clock.secondsLeft(until: deadline) >= repairBudget else {
+            logger.info("Closed with a stale display; too little time left to repair it", metadata: metadata)
+            return .reached(recheck, .notAttempted)
+        }
         logger.info("Closed with a stale display; pressing Partially Open, then Closed", metadata: metadata)
         try await press(.partiallyOpen, udid: udid, controls: controls, acted: acted)
-        let half = try await readBack(udid, until: .halfOpened, deadline: recoveryDeadline)
+        let halfDeadline = min(recoveryDeadline, deadline.addingTimeInterval(-timing.readBack.timeInterval))
+        let half = try await readBack(udid, until: .halfOpened, deadline: halfDeadline)
         logger.debug("Repair half-open read", metadata: metadata.merging(["observed": "\(half.known?.rawValue ?? "unknown")"]) { $1 })
         try await press(.closed, udid: udid, controls: controls, acted: acted)
         let closed = try await readBack(udid, until: .closed, deadline: recoveryDeadline)
@@ -74,8 +81,7 @@ extension SimulatorPostureSetter {
 
     private func press(_ pose: DeviceHubPose, udid: String, controls: any DeviceHubPoseControls, acted: ActedFlag) async throws {
         logger.debug("Pressing", metadata: ["device": "\(udid)", "pose": "\(pose)"])
-        acted.set()
-        let report = try await controls.press(pose)
+        let report = try await controls.press(pose, onSent: { acted.set() })
         logger.debug(
             "Pressed", metadata: ["device": "\(udid)", "attempts": "\(report.attempts)", "confirmed": "\(report.confirmedByAccessibility)"])
     }

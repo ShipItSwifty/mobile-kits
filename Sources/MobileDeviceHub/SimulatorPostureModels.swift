@@ -10,7 +10,8 @@ public enum StaleDisplayRecovery: String, Sendable, Equatable {
     /// The repair ran and the display read still names the inner display. The posture is right,
     /// but screenshots may show the dark inner display until an app comes to the front.
     case failed
-    /// The display was stale but Device Hub could not be used, so nothing was pressed.
+    /// The display was stale but no repair was started: Device Hub could not be used, its session
+    /// failed before a press, or too little time was left.
     case notAttempted = "not_attempted"
 }
 
@@ -27,7 +28,9 @@ public struct SimulatorPostureChange: Sendable, Equatable {
     public let observation: FoldPostureObservation
     /// What was done about a stale display after closing.
     public let recovery: StaleDisplayRecovery
-    /// The Device Hub session, when one ran; `nil` when nothing had to be pressed.
+    /// The Device Hub session, when one ran, also one that failed after its press; `nil` when
+    /// nothing had to be pressed. ``DeviceHubSessionReport/selectionRestoreFailed`` says whether Device
+    /// Hub's earlier selection could not be put back.
     public let session: DeviceHubSessionReport?
 
     /// Creates a result.
@@ -89,7 +92,9 @@ public struct SimulatorPostureChangeFailure: Error, Sendable, Equatable, Localiz
     public let observation: FoldPostureObservation?
     /// The Device Hub error behind a ``SimulatorPostureFailureKind/deviceHub(_:)`` kind.
     public let deviceHubError: DeviceHubError?
-    /// The Device Hub session, when it ended normally.
+    /// The Device Hub session, also when it failed; `nil` when none began.
+    /// ``DeviceHubSessionReport/selectionRestoreFailed`` says whether Device Hub's earlier selection could
+    /// not be put back.
     public let session: DeviceHubSessionReport?
 
     /// Creates a failure.

@@ -14,7 +14,7 @@ final class ControllerHarness {
     let scratch: TemporaryDirectory
 
     init(_ model: FakeDeviceHubTree.Model = Example.model(), host: FakeDeviceHubHost.Facts = .init()) throws {
-        tree = FakeDeviceHubTree(model)
+        tree = FakeDeviceHubTree(model, clock: clock)
         self.host = FakeDeviceHubHost(host)
         scratch = try TemporaryDirectory()
     }
@@ -239,7 +239,7 @@ struct DeviceHubControllerTests {
 
         facts.launchStarts = false
         let stuck = try ControllerHarness(host: facts)
-        await #expect(throws: DeviceHubError.launchFailed(path: facts.installed[0], reason: "it was not running 30s later")) {
+        await #expect(throws: DeviceHubError.launchFailed(path: facts.installed[0], reason: "it was not running 60s later")) {
             _ = try await stuck.press(.closed)
         }
         #expect(stuck.tree.model.calls == 0)
@@ -264,6 +264,7 @@ struct DeviceHubControllerTests {
 
         var closed = Example.model()
         closed.mainWindowOpen = false
+        closed.fileMenu = ["Close"]
         let noWindow = try ControllerHarness(closed)
         do {
             _ = try await noWindow.press(.closed)

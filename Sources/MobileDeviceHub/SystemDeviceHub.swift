@@ -149,6 +149,11 @@ actor SystemAccessibilityTree: AccessibilityTree {
         AXUIElementSetMessagingTimeout(application, messagingTimeout)
     }
 
+    func menuBar() throws -> AXHandle? {
+        guard let value = try copy(application, kAXMenuBarAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return register(unsafeDowncast(value, to: AXUIElement.self))
+    }
+
     func windows() throws -> [AXHandle] {
         try handles(copy(application, kAXWindowsAttribute))
     }
@@ -223,11 +228,15 @@ actor SystemAccessibilityTree: AccessibilityTree {
             guard let raw = CFArrayGetValueAtIndex(array, index) else { continue }
             let object = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue()
             guard CFGetTypeID(object) == AXUIElementGetTypeID() else { continue }
-            nextID += 1
-            elements[nextID] = unsafeDowncast(object, to: AXUIElement.self)
-            result.append(AXHandle(id: nextID))
+            result.append(register(unsafeDowncast(object, to: AXUIElement.self)))
         }
         return result
+    }
+
+    private func register(_ element: AXUIElement) -> AXHandle {
+        nextID += 1
+        elements[nextID] = element
+        return AXHandle(id: nextID)
     }
 
     private static func failure(_ status: AXError) -> AXFailure {
@@ -242,6 +251,7 @@ actor SystemAccessibilityTree: AccessibilityTree {
 #else
 /// The tree on a host without Accessibility: every call reports the API as unavailable.
 struct UnsupportedAccessibilityTree: AccessibilityTree {
+    func menuBar() async throws -> AXHandle? { throw AXFailure.apiDisabled }
     func windows() async throws -> [AXHandle] { throw AXFailure.apiDisabled }
     func children(of element: AXHandle) async throws -> [AXHandle] { throw AXFailure.apiDisabled }
     func rows(of outline: AXHandle) async throws -> [AXHandle] { throw AXFailure.apiDisabled }

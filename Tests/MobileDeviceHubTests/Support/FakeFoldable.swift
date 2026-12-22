@@ -120,7 +120,9 @@ final class FakeDeviceHubControl: DeviceHubControlling {
         var availability: DeviceHubAvailability = .running(DeviceHubApp(path: "/Applications/DeviceHub.app", processIdentifier: 1))
         /// Thrown when the session starts, before any press.
         var sessionError: DeviceHubError?
-        /// Thrown by the press with this 1-based number instead of pressing.
+        /// Thrown by the press with this 1-based number after it was sent, instead of pressing.
+        var failSentPress: (number: Int, error: DeviceHubError)?
+        /// Thrown by the press with this 1-based number by the check before it, instead of pressing.
         var failPress: (number: Int, error: DeviceHubError)?
         var availabilityCalls = 0
         var sessions = 0
@@ -155,16 +157,31 @@ final class FakeDeviceHubControl: DeviceHubControlling {
         deadline: Date,
         _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
     ) async throws -> (value: T, report: DeviceHubSessionReport) {
+        try await withPoseControls(for: target, deadline: deadline, sessionEnded: { _ in }, body)
+    }
+
+    func withPoseControls<T: Sendable>(
+        for target: DeviceHubTarget,
+        deadline: Date,
+        sessionEnded: @Sendable (DeviceHubSessionReport) -> Void,
+        _ body: @Sendable (any DeviceHubPoseControls) async throws -> T
+    ) async throws -> (value: T, report: DeviceHubSessionReport) {
         let error = state.withLock {
             $0.sessions += 1
             return $0.sessionError
         }
         if let error { throw error }
         let controls = Controls(hub: self)
-        let value = try await body(controls)
-        return (
-            value, DeviceHubSessionReport(window: .main, selectionChanged: true, selectionRestored: true, pressAttempts: controls.count)
-        )
+        do {
+            let value = try await body(controls)
+            let report = DeviceHubSessionReport(
+                window: .main, selectionChanged: true, selectionRestored: true, pressAttempts: controls.count)
+            sessionEnded(report)
+            return (value, report)
+        } catch {
+            sessionEnded(DeviceHubSessionReport(window: .main, selectionChanged: true, selectionRestored: false))
+            throw error
+        }
     }
 
     final class Controls: DeviceHubPoseControls {
@@ -178,11 +195,17 @@ final class FakeDeviceHubControl: DeviceHubControlling {
         var count: Int { presses.withLock { $0 } }
 
         func press(_ pose: DeviceHubPose) async throws -> DeviceHubPressReport {
+            try await press(pose, onSent: {})
+        }
+
+        func press(_ pose: DeviceHubPose, onSent: @Sendable () -> Void) async throws -> DeviceHubPressReport {
             let number = presses.withLock { value -> Int in
                 value += 1
                 return value
             }
             if let fail = hub.script.failPress, fail.number == number { throw fail.error }
+            onSent()
+            if let fail = hub.script.failSentPress, fail.number == number { throw fail.error }
             hub.device.press(pose)
             return DeviceHubPressReport(attempts: 1, confirmedByAccessibility: true)
         }

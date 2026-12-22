@@ -24,14 +24,15 @@ extension SimulatorManager: SimulatorListing {}
 ///
 /// After closing, if the hinge says closed but the display read still names the inner display on
 /// two reads a second apart, it presses Partially Open then Closed once to make iOS publish its
-/// display layout again; it never launches an app to do so. A repair that does not help is still
+/// display layout again; it never launches an app to do so. With too little time left for both
+/// presses it leaves the display as it is and reports ``StaleDisplayRecovery/notAttempted``. A repair that does not help is still
 /// a success, with ``SimulatorPostureChange/recovery`` set to ``StaleDisplayRecovery/failed``.
 ///
 /// A press that cannot be read back is never a success.
 public struct SimulatorPostureSetter: Sendable {
-    /// The default overall time budget. Device Hub's first use of a device can take most of a
-    /// minute; later changes take seconds.
-    public static let defaultTimeout: Duration = .seconds(90)
+    /// The default overall time budget: three minutes. The first fold of a new simulator can take a
+    /// minute and a half, most of it Device Hub loading the device; later changes take seconds.
+    public static let defaultTimeout: Duration = .seconds(180)
 
     /// Waits and budgets.
     struct Timing: Sendable {
@@ -140,40 +141,40 @@ public struct SimulatorPostureSetter: Sendable {
                 kind: .deviceHub(error.kind), requested: posture, acted: false, before: before, deviceHubError: error)
         }
         let acted = ActedFlag()
+        let ended = SessionReportBox()
         let outcome: DriveOutcome
-        let session: DeviceHubSessionReport?
         do {
-            let result = try await deviceHub.withPoseControls(for: target, deadline: deadline) { controls in
+            let result = try await deviceHub.withPoseControls(for: target, deadline: deadline, sessionEnded: ended.set) {
+                controls in
                 try await drive(posture, udid: udid, controls: controls, acted: acted, deadline: deadline)
             }
             outcome = result.value
-            session = result.report
         } catch let error as DeviceHubError {
             guard acted.value else {
                 logger.info(
                     "Device Hub session failed before any press", metadata: metadata.merging(["error": "\(error.kind.rawValue)"]) { $1 })
                 throw SimulatorPostureChangeFailure(
-                    kind: .deviceHub(error.kind), requested: posture, acted: false, before: before, deviceHubError: error)
+                    kind: .deviceHub(error.kind), requested: posture, acted: false, before: before, deviceHubError: error,
+                    session: ended.report)
             }
             logger.error("Device Hub session failed after a press", metadata: metadata.merging(["error": "\(error)"]) { $1 })
             outcome = try await settledAfterFailure(posture, udid: udid)
-            session = nil
             if case .reached(let final, let recovery) = outcome {
                 return SimulatorPostureChange(
                     posture: posture, changed: before.known.map { $0 != posture }, before: before, observation: final,
-                    recovery: recovery, session: nil)
+                    recovery: recovery, session: ended.report)
             }
-            throw failure(outcome, requested: posture, before: before, deviceHubError: error, session: nil)
+            throw failure(outcome, requested: posture, before: before, deviceHubError: error, session: ended.report)
         }
         switch outcome {
         case .reached(let final, let recovery):
             logger.info("Simulator posture set", metadata: metadata.merging(["recovery": "\(recovery.rawValue)"]) { $1 })
             return SimulatorPostureChange(
                 posture: posture, changed: before.known.map { $0 != posture }, before: before, observation: final,
-                recovery: recovery, session: session)
+                recovery: recovery, session: ended.report)
         case .notReached, .unknown:
             logger.info("Simulator posture not confirmed", metadata: metadata)
-            throw failure(outcome, requested: posture, before: before, deviceHubError: nil, session: session)
+            throw failure(outcome, requested: posture, before: before, deviceHubError: nil, session: ended.report)
         }
     }
 
@@ -205,37 +206,40 @@ public struct SimulatorPostureSetter: Sendable {
     private func repairAlreadyClosed(
         _ target: DeviceHubTarget, twins: Int, before: FoldPostureObservation, deviceHub: any DeviceHubControlling, deadline: Date
     ) async throws -> SimulatorPostureChange {
-        let unrepaired = SimulatorPostureChange(
-            posture: .closed, changed: false, before: before, observation: before, recovery: .notAttempted, session: nil)
+        let ended = SessionReportBox()
+        func unrepaired() -> SimulatorPostureChange {
+            SimulatorPostureChange(
+                posture: .closed, changed: false, before: before, observation: before, recovery: .notAttempted, session: ended.report)
+        }
         guard twins == 0, await deviceHub.availability().canControl else {
             logger.info("Closed with a stale display; Device Hub cannot be used to repair it", metadata: ["device": "\(target.udid)"])
-            return unrepaired
+            return unrepaired()
         }
         let acted = ActedFlag()
         let outcome: DriveOutcome
-        let session: DeviceHubSessionReport
         do {
-            let result = try await deviceHub.withPoseControls(for: target, deadline: deadline) { controls in
+            let result = try await deviceHub.withPoseControls(for: target, deadline: deadline, sessionEnded: ended.set) {
+                controls in
                 try await repairStaleClosed(udid: target.udid, observation: before, controls: controls, acted: acted, deadline: deadline)
             }
-            (outcome, session) = (result.value, result.report)
+            outcome = result.value
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             logger.error("Stale display repair failed", metadata: ["device": "\(target.udid)", "error": "\(error)"])
-            guard acted.value else { return unrepaired }
+            guard acted.value else { return unrepaired() }
             let settled = try await settledAfterFailure(.closed, udid: target.udid)
             guard case .reached(let final, _) = settled else {
-                throw failure(settled, requested: .closed, before: before, deviceHubError: error as? DeviceHubError, session: nil)
+                throw failure(settled, requested: .closed, before: before, deviceHubError: error as? DeviceHubError, session: ended.report)
             }
             return SimulatorPostureChange(
-                posture: .closed, changed: false, before: before, observation: final, recovery: .failed, session: nil)
+                posture: .closed, changed: false, before: before, observation: final, recovery: .failed, session: ended.report)
         }
         guard case .reached(let final, let recovery) = outcome else {
-            throw failure(outcome, requested: .closed, before: before, deviceHubError: nil, session: session)
+            throw failure(outcome, requested: .closed, before: before, deviceHubError: nil, session: ended.report)
         }
         return SimulatorPostureChange(
-            posture: .closed, changed: false, before: before, observation: final, recovery: recovery, session: session)
+            posture: .closed, changed: false, before: before, observation: final, recovery: recovery, session: ended.report)
     }
 
     /// After a session failed past a press: one read decides whether the posture was reached anyway.
@@ -280,4 +284,11 @@ final class ActedFlag: Sendable {
     private let state = Mutex(false)
     var value: Bool { state.withLock { $0 } }
     func set() { state.withLock { $0 = true } }
+}
+
+/// Holds the report of a session that ended, whether it succeeded or failed.
+final class SessionReportBox: Sendable {
+    private let state = Mutex<DeviceHubSessionReport?>(nil)
+    var report: DeviceHubSessionReport? { state.withLock { $0 } }
+    func set(_ report: DeviceHubSessionReport) { state.withLock { $0 = report } }
 }

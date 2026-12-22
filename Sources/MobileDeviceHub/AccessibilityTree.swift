@@ -38,6 +38,8 @@ enum AXAttribute: String, Sendable {
 /// Reads answer `nil` for an attribute the element does not have (`kAXErrorNoValue`,
 /// `kAXErrorAttributeUnsupported`) and throw ``AXFailure`` for anything else.
 protocol AccessibilityTree: Sendable {
+    /// The application's menu bar, when it has one.
+    func menuBar() async throws -> AXHandle?
     /// The application's windows.
     func windows() async throws -> [AXHandle]
     /// An element's children.
@@ -52,7 +54,7 @@ protocol AccessibilityTree: Sendable {
     func minX(of element: AXHandle) async throws -> Double?
     /// Sets `AXSelected` on a row.
     func select(_ row: AXHandle) async throws
-    /// Performs `AXPress` on a button.
+    /// Performs `AXPress` on a button or a menu item.
     func press(_ button: AXHandle) async throws
     /// Forgets every handle handed out so far.
     func reset() async
@@ -64,17 +66,24 @@ protocol AccessibilityConnecting: Sendable {
     func tree(forProcess pid: Int32) async -> any AccessibilityTree
 }
 
-/// A named step of a session and when it must be done by.
+/// A named step of a session and how long it may take.
 struct DeviceHubPhase: Sendable {
     let name: String
+    /// When the step must be done by, whatever Device Hub does.
     let deadline: Date
+    /// When the step began.
+    var started: Date = .distantPast
+    /// How long Device Hub may keep answering without showing what the step waits for. Counted from
+    /// the last call it did not answer, so a Device Hub that is still busy is waited for until
+    /// ``deadline``.
+    var patience: Duration?
 }
 
 /// Thrown inside the session when an element went away; the step is redone once from the window.
 struct StaleElement: Error {}
 
 /// Calls the tree with the retry policy: a call Device Hub did not answer in time is retried every
-/// `retryInterval` while the phase has time left; a vanished element is reported as
+/// `retryInterval` until the phase's deadline; a vanished element is reported as
 /// ``StaleElement``; revoked permission ends the session; any other error makes a read absent and
 /// fails an action.
 final class AccessibilityCaller: Sendable {
@@ -82,7 +91,7 @@ final class AccessibilityCaller: Sendable {
     let clock: AutomationClock
     let retryInterval: Duration
     let hostApp: @Sendable () -> String?
-    private let retries = Mutex(0)
+    private let retries = Mutex<(count: Int, last: Date?)>((0, nil))
 
     init(tree: any AccessibilityTree, clock: AutomationClock, retryInterval: Duration, hostApp: @escaping @Sendable () -> String?) {
         self.tree = tree
@@ -92,7 +101,10 @@ final class AccessibilityCaller: Sendable {
     }
 
     /// How many calls were retried so far.
-    var retryCount: Int { retries.withLock { $0 } }
+    var retryCount: Int { retries.withLock { $0.count } }
+
+    /// When Device Hub last failed to answer a call in time.
+    var lastUnanswered: Date? { retries.withLock { $0.last } }
 
     /// A read: absent on an unexpected error.
     func read<T: Sendable>(_ phase: DeviceHubPhase, _ call: @Sendable (any AccessibilityTree) async throws -> T?) async throws -> T? {
@@ -136,11 +148,12 @@ final class AccessibilityCaller: Sendable {
     /// Counts a retry, then sleeps, or throws ``DeviceHubError/timedOut(phase:accessibilityTimeouts:)``
     /// when the phase has no time left for another try.
     private func waitToRetry(_ phase: DeviceHubPhase) async throws {
+        let now = clock.now()
         let count = retries.withLock { value -> Int in
-            value += 1
-            return value
+            value = (value.count + 1, now)
+            return value.count
         }
-        guard clock.now().addingTimeInterval(retryInterval.timeInterval) < phase.deadline else {
+        guard now.addingTimeInterval(retryInterval.timeInterval) < phase.deadline else {
             throw DeviceHubError.timedOut(phase: phase.name, accessibilityTimeouts: count)
         }
         try await clock.sleep(retryInterval)

@@ -17,7 +17,7 @@ with those tools.
 | Product | Use it to |
 | --- | --- |
 | `MobileDevices` | List, boot, shut down, erase, and recover iOS Simulators; list Android devices, start and cold-boot emulators, wait for boot, recover offline devices; install, launch, relaunch, and terminate apps; drive physical iOS devices, and Xcode 27 simulators, through every `devicectl` command (apps, processes, files, screenshots and recordings, settings, location and status bar simulation, pasteboard, profiles, pairing, diagnostics) and forward ports with `iproxy`; claim a device so concurrent tools don't collide; find a JDK in a version range and the active Xcode. |
-| `MobileDeviceHub` | Fold a foldable iOS simulator into closed, half open, or open by pressing Device Hub's pose buttons through macOS Accessibility, and verify it from the simulator's hinge log. A device already in the posture is not touched; Device Hub's selected device changes for a few seconds and is put back; one process at a time uses Device Hub. Needs a Mac desktop session and Accessibility granted to the app the process runs in. |
+| `MobileDeviceHub` | Fold a foldable iOS simulator into closed, half open, or open by pressing Device Hub's pose buttons through macOS Accessibility, and verify it from the simulator's hinge log. A device already in the posture is not touched; Device Hub's selected device changes for a few seconds and is put back; a closed main window is opened again in the background; one process at a time uses Device Hub. Needs a Mac desktop session and Accessibility granted to the app the process runs in. |
 | `MobileBuild` | Build, build-for-testing, archive, and export with `xcodebuild`; assemble and bundle with Gradle; build Flutter, React Native (CocoaPods, Expo prebuild, Metro), Kotlin Multiplatform, SwiftPM, and Bazel projects; generate projects with XcodeGen or Tuist; verify signatures. Artifacts come from what each tool reports. |
 | `MobileTesting` | Run tests with `xcodebuild`, Gradle (unit and connected), `swift test`, `flutter test`, Jest, and `bazel test`, and read `.xcresult`, JUnit XML, Swift Testing events, Flutter machine output, and Jest JSON into `ParsedTestRun`. |
 | `MobileProject` | Inspect a repository without running it: Xcode projects and test plans, Swift packages, Gradle modules and application ids, the app framework, Bazel and Tuist markers. Discover a UI-test harness (base class, launch, factory, waits, identifier catalog) with SwiftSyntax. |
@@ -124,6 +124,10 @@ do {
     print(change.changed ?? true, change.recovery)
 } catch let failure as SimulatorPostureChangeFailure {
     print(failure.kind.rawValue, failure.acted)
+    // Device Hub may still show this simulator instead of the device selected before.
+    if failure.session?.selectionRestoreFailed == true {
+        print("Device Hub's selection was not put back")
+    }
     // With several Device Hub copies installed or running, list them and let the user pick one.
     for candidate in failure.deviceHubCandidates {
         print(candidate.path, candidate.version ?? "", candidate.processIdentifier.map(String.init) ?? "not running")
@@ -147,11 +151,11 @@ A failed posture change names why in `failure.kind.rawValue`:
 | `device_hub_invalid_copy` | The chosen Device Hub path is missing or is not a Device Hub app; `failure.deviceHubInvalidCopyReason` says which. |
 | `device_hub_multiple_copies` | Several copies are running or installed and none is preferred; `failure.deviceHubCandidates` lists them. |
 | `device_hub_busy` | Another process held Device Hub past the wait. |
-| `device_hub_device_not_shown` | No Device Hub window or sidebar row shows the device. |
+| `device_hub_device_not_shown` | No Device Hub window or sidebar row shows the device, and a closed main window could not be opened again. |
 | `device_hub_name_ambiguous` | Two booted simulators share the target's name. |
 | `device_hub_controls_missing` | Device Hub does not show exactly three pose buttons in order. |
 | `device_hub_selection_changed` | Device Hub's selection changed under the session twice. |
-| `device_hub_timeout` | Accessibility calls kept timing out. |
+| `device_hub_timeout` | The time budget ran out, or Accessibility calls kept timing out. |
 | `device_hub_accessibility_error` | Device Hub answered an Accessibility call with an unexpected error. |
 | `posture_not_reached` | A press landed and the hinge settled on another posture. |
 | `posture_unknown` | A press was sent and no read could tell the posture. |
