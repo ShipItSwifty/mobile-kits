@@ -17,8 +17,7 @@ concurrency:
 jobs:
   build:
     name: Build DocC
-    # Hosted arm64 macOS runners can stay unassigned until GitHub fails the job; Intel is picked up.
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7.0.1
         with:
