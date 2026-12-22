@@ -39,19 +39,23 @@ device may have moved: it is `false` while no press was sent, also when a check 
 press failed. Mapping kinds to verdicts or messages is the caller's job.
 
 Both a change and a failure carry the ``DeviceHubSessionReport`` of a session that ran. When its
-``DeviceHubSessionReport/selectionChanged`` is `true` and
-``DeviceHubSessionReport/selectionRestored`` is not, Device Hub may still show the target instead
-of what the person had selected. A caller driving ``DeviceHubController`` directly gets the report
+``DeviceHubSessionReport/selectionRestoreFailed`` is `true`, Device Hub may still show the target
+instead of what the person had selected. ``DeviceHubSessionReport/selectionRestored`` is also
+`false` when that needs no attention: nothing was selected before, or someone picked another device
+meanwhile. A caller driving ``DeviceHubController`` directly gets the report
 of a failed session through
 ``DeviceHubControlling/withPoseControls(for:deadline:sessionEnded:_:)``.
 
 ### Time budget
 
-The timeout covers the whole operation except putting the selection back. Device Hub can be busy
-for most of a minute the first time it shows a device; while it does not answer, a session waits
+The timeout covers the whole operation except putting the selection back. The default is
+``SimulatorPostureSetter/defaultTimeout``, three minutes, because the first fold of a new simulator
+can take a minute and a half; later ones take seconds. While it does not answer, a session waits
 until the overall deadline. A step gives up earlier only when Device Hub keeps answering without
 showing what is expected, and then names what is missing. Running out of the overall budget,
-including before a session begins, is `device_hub_timeout`.
+including before a session begins, is `device_hub_timeout`, and nothing is pressed once it has run
+out. The stale-display repair is skipped, as ``StaleDisplayRecovery/notAttempted``, when too little
+time is left for its two presses.
 
 Device Hub's layout is private to Xcode. Anything this build does not recognize (not exactly three
 pose buttons in left-to-right order, a missing sidebar row, a window title that names another
@@ -90,7 +94,7 @@ chosen copy:
 
 Device Hub's selected device changes for a few seconds and is put back. The pointer, the keyboard
 focus, and the front app do not change, and no existing window is raised, resized, or closed. When
-Device Hub runs with its main window closed, a new one is opened with its File > New Window menu
+Device Hub runs with its main window closed, and none appears within a few seconds, a new one is opened with its File > New Window menu
 item, behind the front app's window, and stays open;
 ``DeviceHubSessionReport/windowReopened`` reports it. The menu item is recognized by its English
 title. If it is not found, or no window appears, the result is `device_hub_device_not_shown`. When the

@@ -29,7 +29,7 @@ enum SelectionRestore: Sendable, Equatable {
 
 /// How long each step of a session may take, and how often it polls.
 ///
-/// ``findWindow``, ``reopenWindow``, ``showDevice`` and ``press`` bound only how long Device Hub may
+/// ``findWindow``, ``runningGrace``, ``reopenWindow``, ``showDevice`` and ``press`` bound only how long Device Hub may
 /// keep answering without showing what is expected. While it does not answer, a step goes on until
 /// the session's deadline, because the first use of a device can keep Device Hub busy for most of a
 /// minute.
@@ -40,6 +40,9 @@ struct DeviceHubTiming: Sendable {
     var lockPoll: Duration = .milliseconds(100)
     var launch: Duration = .seconds(60)
     var findWindow: Duration = .seconds(60)
+    /// How long a Device Hub that was already running may take to show a window and list the device:
+    /// it may have been started a moment ago, or not have noticed a new simulator yet.
+    var runningGrace: Duration = .seconds(8)
     /// How long a window asked for from the menu may take to open and list the device.
     var reopenWindow: Duration = .seconds(20)
     var showDevice: Duration = .seconds(60)
@@ -74,6 +77,8 @@ actor DeviceHubSession: DeviceHubPoseControls {
     private(set) var pressAttempts = 0
     /// A leftover selection not put back yet, because no main window was open or Device Hub failed.
     private var pendingLeftover: DeviceHubOwnerRecord?
+    /// A leftover whose earlier selection this session puts back at its end.
+    private var adoptedLeftover: DeviceHubOwnerRecord?
 
     init(
         target: DeviceHubTarget,
@@ -116,9 +121,17 @@ actor DeviceHubSession: DeviceHubPoseControls {
         return .timedOut(phase: phase.name, accessibilityTimeouts: ax.retryCount)
     }
 
-    private func saveRecord() {
+    /// Writes the owner record. While a leftover is pending, the record names the leftover's device
+    /// and selection under this process, so a session that is killed does not lose them.
+    func saveRecord() {
+        var current = record
+        if let pendingLeftover {
+            current.device = pendingLeftover.device
+            current.window = pendingLeftover.window
+            current.previousSelection = pendingLeftover.previousSelection
+        }
         do {
-            try lock.writeOwner(record)
+            try lock.writeOwner(current)
         } catch {
             logger.error("Could not write the Device Hub owner record", metadata: metadata.merging(["error": "\(error)"]) { $1 })
         }
@@ -161,17 +174,15 @@ actor DeviceHubSession: DeviceHubPoseControls {
     /// Finds the window, opening one when Device Hub runs without its main window, selects the
     /// target in the main window when needed, and waits until the target's pose buttons are shown.
     func prepare(launched: Bool) async throws {
-        var findPhase = phase("find_window", timing.findWindow)
+        var findPhase = phase("find_window", launched ? timing.findWindow : timing.runningGrace)
         logger.debug("Finding the Device Hub window", metadata: metadata)
-        var located = try await locateOnce(findPhase)
-        if located == nil, !launched {
+        var located = try await locateListing(findPhase)
+        if located == nil {
             windowReopened = try await openMainWindow(findPhase)
-            findPhase = phase("reopen_window", timing.reopenWindow)
-        }
-        while launched || windowReopened, located == nil || (located?.kind == .main && located?.row(target.udid) == nil) {
-            guard try canPollAgain(findPhase) else { break }
-            try await clock.sleep(timing.poll)
-            located = try await locateOnce(findPhase)
+            if windowReopened {
+                findPhase = phase("reopen_window", timing.reopenWindow)
+                located = try await locateListing(findPhase)
+            }
         }
         guard let located else {
             throw DeviceHubError.deviceNotShown(reason: "no compact window shows the device and no main window with a sidebar is open")
@@ -208,6 +219,17 @@ actor DeviceHubSession: DeviceHubPoseControls {
         logger.info("Device Hub shows the device", metadata: metadata.merging(["window": "\(located.kind.rawValue)"]) { $1 })
     }
 
+    /// Polls until a window shows or lists the target. Once Device Hub has answered for the phase's
+    /// patience, returns what there is: a main window that does not list the target, or `nil`.
+    private func locateListing(_ findPhase: DeviceHubPhase) async throws -> DeviceHubWindow? {
+        while true {
+            let located = try await locateOnce(findPhase)
+            if let located, located.kind == .compact || located.row(target.udid) != nil { return located }
+            guard try canPollAgain(findPhase) else { return located }
+            try await clock.sleep(timing.poll)
+        }
+    }
+
     /// Selects the target's row, found again once when the sidebar was rebuilt meanwhile.
     private func selectTarget(_ row: DeviceHubRow, phase selectPhase: DeviceHubPhase) async throws {
         do {
@@ -236,6 +258,7 @@ actor DeviceHubSession: DeviceHubPoseControls {
         guard let pending, located.selectedUDID == pending.device, let previous = pending.previousSelection,
             located.row(previous) != nil
         else { return located.selectedUDID }
+        adoptedLeftover = pending
         return previous
     }
 
@@ -349,6 +372,7 @@ actor DeviceHubSession: DeviceHubPoseControls {
         guard DeviceHubWindowReader.layout(of: current.buttons) == .valid else {
             throw DeviceHubError.controlsMissing(found: current.buttons.count)
         }
+        guard clock.now() < deadline else { throw timedOut(pressPhase) }
         let button = current.buttons[pose.rawValue].handle
         var attempts = 0
         logger.info("Pressing a Device Hub pose button", metadata: metadata.merging(["pose": "\(pose)"]) { $1 })
@@ -409,7 +433,9 @@ actor DeviceHubSession: DeviceHubPoseControls {
         do {
             let current = try await refreshOrLocateMain(window, phase: restorePhase)
             guard current.selectedUDID != previous else { return .restored }
-            guard current.selectedUDID == target.udid else {
+            // A leftover's device can still be selected when selecting the target never landed.
+            let isOurs = current.selectedUDID == target.udid || (adoptedLeftover != nil && current.selectedUDID == adoptedLeftover?.device)
+            guard isOurs else {
                 logger.info("Device Hub selection changed meanwhile; leaving it", metadata: metadata)
                 return .leftAlone
             }

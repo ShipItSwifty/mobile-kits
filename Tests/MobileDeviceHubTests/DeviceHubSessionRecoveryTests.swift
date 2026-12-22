@@ -93,6 +93,21 @@ struct DeviceHubBudgetTests {
         #expect(launchReport == nil)
     }
 
+    @Test("Nothing is pressed once the budget has run out")
+    func noPressWithoutBudget() async throws {
+        let harness = try ControllerHarness()
+        let clock = harness.clock
+        let flag = ActedFlag()
+        let (error, report) = try await harness.failingSession(timeout: 30) { controls in
+            clock.advance(by: 40)
+            return try await controls.press(.closed, onSent: { flag.set() })
+        }
+        #expect(error == .timedOut(phase: "press", accessibilityTimeouts: 0))
+        #expect(!flag.value)
+        #expect(report?.pressAttempts == 0)
+        #expect(harness.tree.model.presses.isEmpty)
+    }
+
     @Test("A deadline already passed is a timeout, touches nothing, and keeps an earlier holder's record")
     func deadlinePassed() async throws {
         let harness = try ControllerHarness()
@@ -165,6 +180,7 @@ struct DeviceHubReportingTests {
         }
         #expect(report?.selectionChanged == true)
         #expect(report?.selectionRestored == false)
+        #expect(report?.selectionRestoreFailed == true)
         #expect(tree.model.selected == Example.fold.udid)
         #expect(harness.ownerRecord?.device == Example.fold.udid)
         #expect(harness.ownerRecord?.previousSelection == Example.phone.udid)
@@ -203,19 +219,56 @@ struct DeviceHubReportingTests {
         #expect(harness.ownerRecord?.previousSelection == Example.phone.udid)
     }
 
+    @Test("A leftover not put back yet stays in the owner record while the next session works")
+    func pendingLeftoverIsCarried() async throws {
+        var model = Example.model(selected: Example.fold2.udid)
+        model.mainWindowOpen = false
+        model.compact = [Example.fold.udid]
+        let harness = try ControllerHarness(model)
+        try harness.writeOwner(
+            DeviceHubOwnerRecord(
+                pid: 99, startedAt: harness.clock.now, device: Example.fold2.udid, window: "main", previousSelection: Example.phone.udid))
+        let directory = harness.scratch.url
+        let during = try await harness.controller.withPoseControls(for: Example.target, deadline: harness.deadline) { _ in
+            DeviceHubLock.readOwner(at: directory.appending(path: DeviceHubLock.ownerFileName))
+        }.value
+        for record in [during, harness.ownerRecord] {
+            #expect(record?.device == Example.fold2.udid)
+            #expect(record?.previousSelection == Example.phone.udid)
+        }
+        #expect(during?.pid != 99)
+    }
+
+    @Test("A leftover is still put back when selecting the target never lands")
+    func leftoverSurvivesFailedSelection() async throws {
+        var model = Example.model(selected: Example.fold2.udid)
+        // One failure for the repair, one for selecting the target.
+        model.selectFailures = [.other(-25_200), .other(-25_200)]
+        let harness = try ControllerHarness(model)
+        try harness.writeOwner(
+            DeviceHubOwnerRecord(
+                pid: 99, startedAt: harness.clock.now, device: Example.fold2.udid, window: "main", previousSelection: Example.phone.udid))
+        let (_, report) = try await harness.failingSession()
+        #expect(report?.selectionRestored == true)
+        #expect(harness.tree.model.selected == Example.phone.udid)
+    }
+
     @Test("Nothing to put back, or a person's own choice, leaves no record")
     func noRecordWhenNothingToRepair() async throws {
         let unselected = try ControllerHarness(Example.model(selected: nil))
         let (_, report) = try await unselected.press(.closed)
         #expect(report.selectionRestored == false)
+        #expect(!report.selectionRestoreFailed)
         #expect(!unselected.ownerRecordExists)
 
         let harness = try ControllerHarness()
         let tree = harness.tree
-        _ = try await harness.failingSession { _ in
+        let (_, changed) = try await harness.failingSession { _ in
             tree.update { $0.selected = Example.fold2.udid }
             throw DeviceHubError.controlsMissing(found: 0)
         }
+        #expect(changed?.selectionRestored == false)
+        #expect(changed?.selectionRestoreFailed == false)
         #expect(tree.model.selected == Example.fold2.udid)
         #expect(!harness.ownerRecordExists)
     }
@@ -251,6 +304,28 @@ struct DeviceHubClosedWindowTests {
         #expect(report.selectionRestored == true)
         #expect(harness.tree.model.menuPresses == ["New Window"])
         #expect(harness.host.facts.launches.isEmpty)
+        #expect(harness.tree.model.presses.map(\.udid) == [Example.fold.udid])
+    }
+
+    @Test("A Device Hub still starting gets time to show its own window")
+    func stillStarting() async throws {
+        let harness = try closedWindow()
+        let opensAt = harness.clock.now.addingTimeInterval(5)
+        harness.tree.update { $0.mainWindowOpensAt = opensAt }
+        let (_, report) = try await harness.press(.closed)
+        #expect(!report.windowReopened)
+        #expect(harness.tree.model.menuPresses.isEmpty)
+        #expect(harness.tree.model.presses.map(\.udid) == [Example.fold.udid])
+    }
+
+    @Test("A running Device Hub gets time to list a new simulator")
+    func rowAppearsLate() async throws {
+        var model = Example.model()
+        model.hiddenRows = [Example.fold.udid]
+        let harness = try ControllerHarness(model)
+        let appearsAt = harness.clock.now.addingTimeInterval(5)
+        harness.tree.update { $0.rowsAppearAt = appearsAt }
+        _ = try await harness.press(.closed)
         #expect(harness.tree.model.presses.map(\.udid) == [Example.fold.udid])
     }
 

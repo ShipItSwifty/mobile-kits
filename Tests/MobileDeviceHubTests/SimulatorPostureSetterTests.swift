@@ -243,6 +243,16 @@ struct SimulatorPostureSetterTests {
         #expect(harness.device.current.presses == [.closed, .partiallyOpen, .closed])
     }
 
+    @Test("A good close with too little time left for the repair is a success with nothing more pressed")
+    func staleWithoutBudget() async throws {
+        let harness = SetterHarness(.opened) { $0.staleAfterClose = [true] }
+        let change = try await harness.set(.closed, timeout: .seconds(15))
+        #expect(change.posture == .closed)
+        #expect(change.recovery == .notAttempted)
+        #expect(change.activeDisplayStale == true)
+        #expect(harness.device.current.presses == [.closed])
+    }
+
     @Test("A repair that ends half open is posture_not_reached")
     func repairStuckHalfOpen() async throws {
         let harness = SetterHarness(.opened) { state in

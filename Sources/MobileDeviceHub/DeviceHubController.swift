@@ -138,11 +138,7 @@ public struct DeviceHubController: DeviceHubControlling {
         if !launched {
             report.leftoverSelectionRestored = await session.restoreLeftover(lock.leftover)
         }
-        do {
-            try lock.writeOwner(record)
-        } catch {
-            logger.error("Could not write the Device Hub owner record", metadata: metadata.merging(["error": "\(error)"]) { $1 })
-        }
+        await session.saveRecord()
         do {
             try await session.prepare(launched: launched)
             let value = try await body(session)
@@ -172,6 +168,7 @@ public struct DeviceHubController: DeviceHubControlling {
     ) async {
         let restore = await Task { await session.restore() }.value
         report.selectionRestored = restore.reported
+        report.selectionRestoreFailed = restore == .failed
         report.windowReopened = await session.windowReopened
         report.window = await session.window?.kind
         report.selectionChanged = await session.selectionChanged

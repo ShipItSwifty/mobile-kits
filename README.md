@@ -125,7 +125,7 @@ do {
 } catch let failure as SimulatorPostureChangeFailure {
     print(failure.kind.rawValue, failure.acted)
     // Device Hub may still show this simulator instead of the device selected before.
-    if let session = failure.session, session.selectionChanged, session.selectionRestored != true {
+    if failure.session?.selectionRestoreFailed == true {
         print("Device Hub's selection was not put back")
     }
     // With several Device Hub copies installed or running, list them and let the user pick one.

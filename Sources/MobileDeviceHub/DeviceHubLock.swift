@@ -19,7 +19,8 @@ public struct DeviceHubOwnerRecord: Codable, Sendable, Equatable {
     public var pid: Int32
     /// When the holder took the lock.
     public var startedAt: Date
-    /// The UDID of the device the holder works on.
+    /// The UDID of the device whose selection the holder must undo: the one it works on, or, while a
+    /// selection an earlier holder left behind is still to be put back, that holder's device.
     public var device: String
     /// `main` or `compact`, once known.
     public var window: String?

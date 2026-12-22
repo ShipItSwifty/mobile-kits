@@ -183,8 +183,11 @@ public struct DeviceHubSessionReport: Sendable, Equatable {
     public var selectionChanged: Bool
     /// Whether the earlier selection was put back; `nil` when the selection was not changed,
     /// `false` when nothing was selected before, someone picked another device meanwhile, or
-    /// putting it back failed.
+    /// putting it back failed; ``selectionRestoreFailed`` tells the last case apart.
     public var selectionRestored: Bool?
+    /// Whether putting the earlier selection back was needed and failed, so Device Hub may still
+    /// show the target. The next session tries again.
+    public var selectionRestoreFailed: Bool
     /// Whether a selection an earlier session left behind, because it was killed or could not put it
     /// back, was put back first.
     public var leftoverSelectionRestored: Bool
@@ -208,7 +211,8 @@ public struct DeviceHubSessionReport: Sendable, Equatable {
         accessibilityRetries: Int = 0,
         pressAttempts: Int = 0,
         appVersion: String? = nil,
-        windowReopened: Bool = false
+        windowReopened: Bool = false,
+        selectionRestoreFailed: Bool = false
     ) {
         self.window = window
         self.launched = launched
@@ -220,6 +224,7 @@ public struct DeviceHubSessionReport: Sendable, Equatable {
         self.pressAttempts = pressAttempts
         self.appVersion = appVersion
         self.windowReopened = windowReopened
+        self.selectionRestoreFailed = selectionRestoreFailed
     }
 }
 

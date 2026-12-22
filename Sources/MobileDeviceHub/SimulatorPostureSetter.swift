@@ -24,14 +24,15 @@ extension SimulatorManager: SimulatorListing {}
 ///
 /// After closing, if the hinge says closed but the display read still names the inner display on
 /// two reads a second apart, it presses Partially Open then Closed once to make iOS publish its
-/// display layout again; it never launches an app to do so. A repair that does not help is still
+/// display layout again; it never launches an app to do so. With too little time left for both
+/// presses it leaves the display as it is and reports ``StaleDisplayRecovery/notAttempted``. A repair that does not help is still
 /// a success, with ``SimulatorPostureChange/recovery`` set to ``StaleDisplayRecovery/failed``.
 ///
 /// A press that cannot be read back is never a success.
 public struct SimulatorPostureSetter: Sendable {
-    /// The default overall time budget. Device Hub's first use of a device can take most of a
-    /// minute; later changes take seconds.
-    public static let defaultTimeout: Duration = .seconds(90)
+    /// The default overall time budget: three minutes. The first fold of a new simulator can take a
+    /// minute and a half, most of it Device Hub loading the device; later changes take seconds.
+    public static let defaultTimeout: Duration = .seconds(180)
 
     /// Waits and budgets.
     struct Timing: Sendable {

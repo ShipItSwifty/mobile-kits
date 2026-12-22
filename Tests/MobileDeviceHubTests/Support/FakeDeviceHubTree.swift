@@ -38,6 +38,10 @@ final class FakeDeviceHubTree: AccessibilityTree {
         var selectFailures: [AXFailure] = []
         /// When true, `select` is recorded but changes nothing.
         var ignoresSelect = false
+        /// When a main window that is not open yet opens by itself, as while Device Hub starts.
+        var mainWindowOpensAt: Date?
+        /// When the hidden rows are listed, as after a new simulator booted.
+        var rowsAppearAt: Date?
         /// The File menu's items; "New Window" opens the main window when pressed.
         var fileMenu = ["New Simulator", "New Window", "Close"]
         /// When false, "New Window" is recorded but opens nothing.
@@ -227,6 +231,8 @@ final class FakeDeviceHubTree: AccessibilityTree {
             state.model.calls += 1
             if !state.model.failures.isEmpty { throw state.model.failures.removeFirst() }
             if let until = state.model.hungUntil, clock.now < until { throw AXFailure.cannotComplete }
+            if let at = state.model.mainWindowOpensAt, clock.now >= at { state.model.mainWindowOpen = true }
+            if let at = state.model.rowsAppearAt, clock.now >= at { state.model.hiddenRows = [] }
             if let until = state.model.loadingUntil, clock.now >= until { state.model.loadingUntil = nil }
             return try body(&state)
         }
