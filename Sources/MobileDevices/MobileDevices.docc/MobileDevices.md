@@ -11,6 +11,7 @@ device may be reused. See <doc:ClaimingDevices>, <doc:DeviceClaimFormat>, and
 ### Apple devices
 
 - ``SimulatorManager``
+- ``HostProcess``
 - ``PhysicalIOSDeviceManager``
 - ``PhysicalIOSDevice``
 
