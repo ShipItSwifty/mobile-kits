@@ -19,6 +19,10 @@ The claim is cooperative: callers must check access before operating on a device
 renew the claim as appropriate. For the shared JSON and lock-file contract, see
 <doc:DeviceClaimFormat>.
 
+A tool that does not take claims can still be driving a simulator.
+``SimulatorManager/xcodebuildTestRuns(udid:)`` reports the `xcodebuild` test runs that name one by
+`id=`, so a caller can refuse the device before claiming it.
+
 ## Topics
 
 - ``DeviceClaimStore``
