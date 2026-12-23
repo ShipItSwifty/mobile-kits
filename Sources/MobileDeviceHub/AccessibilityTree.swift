@@ -82,10 +82,10 @@ struct DeviceHubPhase: Sendable {
 /// Thrown inside the session when an element went away; the step is redone once from the window.
 struct StaleElement: Error {}
 
-/// Calls the tree with the retry policy: a call Device Hub did not answer in time is retried every
-/// `retryInterval` until the phase's deadline; a vanished element is reported as
-/// ``StaleElement``; revoked permission ends the session; any other error makes a read absent and
-/// fails an action.
+/// Calls the tree with the retry policy: nothing is called once the phase's deadline has passed; a
+/// call Device Hub did not answer in time is retried every `retryInterval` until then; a vanished
+/// element is reported as ``StaleElement``; revoked permission ends the session; any other error
+/// makes a read absent and fails an action.
 final class AccessibilityCaller: Sendable {
     let tree: any AccessibilityTree
     let clock: AutomationClock
@@ -110,6 +110,7 @@ final class AccessibilityCaller: Sendable {
     func read<T: Sendable>(_ phase: DeviceHubPhase, _ call: @Sendable (any AccessibilityTree) async throws -> T?) async throws -> T? {
         while true {
             try Task.checkCancellation()
+            try checkDeadline(phase)
             do {
                 return try await call(tree)
             } catch let failure as AXFailure {
@@ -132,6 +133,7 @@ final class AccessibilityCaller: Sendable {
     func act(_ phase: DeviceHubPhase, _ call: @Sendable (any AccessibilityTree) async throws -> Void) async throws {
         while true {
             try Task.checkCancellation()
+            try checkDeadline(phase)
             do {
                 return try await call(tree)
             } catch let failure as AXFailure {
@@ -142,6 +144,12 @@ final class AccessibilityCaller: Sendable {
                 case .other(let code): throw DeviceHubError.accessibility(code: code, phase: phase.name)
                 }
             }
+        }
+    }
+
+    private func checkDeadline(_ phase: DeviceHubPhase) throws {
+        guard clock.now() < phase.deadline else {
+            throw DeviceHubError.timedOut(phase: phase.name, accessibilityTimeouts: retryCount)
         }
     }
 

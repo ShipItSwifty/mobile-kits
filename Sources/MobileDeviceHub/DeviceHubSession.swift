@@ -389,12 +389,11 @@ actor DeviceHubSession: DeviceHubPoseControls {
                 switch failure {
                 case .cannotComplete:
                     onSent()
-                    guard attempts < timing.pressAttempts else {
+                    guard attempts < timing.pressAttempts, try await waitToPressAgain() else {
                         logger.info(
                             "Device Hub did not acknowledge the press", metadata: metadata.merging(["attempts": "\(attempts)"]) { $1 })
                         return DeviceHubPressReport(attempts: attempts, confirmedByAccessibility: false)
                     }
-                    try await clock.sleep(timing.poll)
                 case .invalidElement:
                     throw StaleElement()
                 case .apiDisabled:
@@ -406,6 +405,14 @@ actor DeviceHubSession: DeviceHubPoseControls {
                 }
             }
         }
+    }
+
+    /// Waits before an unacknowledged press is repeated. `false` when the session's deadline leaves no
+    /// time for another, checked again after the wait because a busy machine can stretch it.
+    private func waitToPressAgain() async throws -> Bool {
+        guard clock.now().addingTimeInterval(timing.poll.timeInterval) < deadline else { return false }
+        try await clock.sleep(timing.poll)
+        return clock.now() < deadline
     }
 
     private func isShowingTarget(_ current: DeviceHubWindow) -> Bool {
