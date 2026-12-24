@@ -31,9 +31,10 @@ public struct JUnitTestParser: Sendable {
     ///   - identityRoot: Directory that test identities are made relative to, normally the Gradle
     ///     project root. Live runs and offline inspection must pass the same root so a test keeps one
     ///     `stableID` on every machine; without it identities are relative to `reportDirectory` itself.
+    ///   - repeatedCases: What several entries with one name are. See ``RepeatedTestCases``.
     public func parse(
         reportDirectory: String, runner: TestRunner = .gradle, framework: AppFramework? = nil, identityRoot: String? = nil,
-        destination: TestDestination? = nil
+        destination: TestDestination? = nil, repeatedCases: RepeatedTestCases = .automatic
     ) async throws -> ParsedTestRun {
         let root = URL(fileURLWithPath: reportDirectory)
         let identityBase = identityRoot.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
@@ -53,6 +54,22 @@ public struct JUnitTestParser: Sendable {
         var declaredFailed = 0
         var declaredErrors = 0
         var declaredSkipped = 0
+        let gradleRoot = runner == .gradle ? identityRoot ?? NativeResultReader.gradleProjectRoot(containing: reportDirectory) : nil
+        // Per report directory, so one answer serves all of a module's files.
+        var retriesByDirectory: [URL: Bool] = [:]
+        func repeatsAreAttempts(in file: URL) -> Bool {
+            switch repeatedCases {
+            case .attempts: return true
+            case .separate: return false
+            case .automatic:
+                guard let gradleRoot else { return false }
+                let directory = file.deletingLastPathComponent()
+                if let known = retriesByDirectory[directory] { return known }
+                let found = GradleRetryConfiguration.isPresent(root: URL(fileURLWithPath: gradleRoot), report: file)
+                retriesByDirectory[directory] = found
+                return found
+            }
+        }
         var seenDestinations = Set<TestDestination>()
         var seenSuites = Set<String>()
         for file in files {
@@ -75,11 +92,11 @@ public struct JUnitTestParser: Sendable {
             } else {
                 scope = root.pathExtension == "xml" ? file.lastPathComponent : String(file.path.dropFirst(root.path.count + 1))
             }
-            // Retries show up as a repeated name: a retry plugin writes one `testcase` per attempt. A repeat only
-            // means a retry when an attempt failed (retries follow failures), so those are folded into one test
-            // that keeps its attempt count. Repeats that all passed are genuine duplicates and stay separate: the
-            // first keeps the plain ID so a one-test rerun still lines up, later ones get `#<n>`.
-            let folded = Self.fold(delegate.cases)
+            // A retry plugin writes one `testcase` per attempt, all with the test's name. Those are folded into one
+            // test that keeps its attempt count. Any other repeats (parameterized and dynamic tests) stay separate:
+            // the first keeps the plain ID so a one-test rerun still lines up, later ones get `#<n>`.
+            let hasRepeats = Set(delegate.cases.map(\.selector)).count < delegate.cases.count
+            let folded = Self.fold(delegate.cases, repeatsAreAttempts: hasRepeats && repeatsAreAttempts(in: file))
             var ids: [String] = []
             ids.reserveCapacity(folded.count)
             var idsBySuite: [String?: [String]] = [:]
@@ -154,10 +171,11 @@ public struct JUnitTestParser: Sendable {
 extension JUnitTestParser {
     /// Folds the attempts a retry plugin wrote as separate `testcase` entries into one result per test.
     ///
-    /// The deciding attempt is the last one. The folded test keeps how many executions it took (`retries`), the
+    /// A retry stops at the first pass, so every attempt but the last failed; repeats that do not fit that stay
+    /// separate. The deciding attempt is the last one. The folded test keeps how many executions it took (`retries`), the
     /// time they cost, and why the first attempt failed. It is flaky when it passed after an earlier failure.
     fileprivate static func fold(
-        _ raw: [JUnitResultDelegate.Case]
+        _ raw: [JUnitResultDelegate.Case], repeatsAreAttempts: Bool
     ) -> [(item: JUnitResultDelegate.Case, occurrence: (index: Int, total: Int)?)] {
         var order: [String] = []
         var groups: [String: [JUnitResultDelegate.Case]] = [:]
@@ -169,7 +187,7 @@ extension JUnitTestParser {
         var result: [(item: JUnitResultDelegate.Case, occurrence: (index: Int, total: Int)?)] = []
         for selector in order {
             guard let group = groups[selector], let last = group.last else { continue }
-            guard group.count > 1, group.contains(where: failed) else {
+            guard repeatsAreAttempts, group.count > 1, group.dropLast().allSatisfy(failed) else {
                 for (index, item) in group.enumerated() { result.append((item, group.count > 1 ? (index + 1, group.count) : nil)) }
                 continue
             }

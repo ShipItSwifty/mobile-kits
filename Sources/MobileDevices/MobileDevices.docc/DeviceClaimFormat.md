@@ -16,7 +16,7 @@ the document is pretty-printed. The fields are:
 | `deviceID` | Simulator UDID or device serial |
 | `deviceName` | Optional display name |
 | `port` | Optional forwarded port |
-| `holderPID` | Optional long-lived holder process ID |
+| `holderPID` | Optional long-lived holder process ID. When that process is gone, the claim no longer holds the device |
 | `bootedByLease` | Whether the holder booted the device |
 | `appID` | Optional installed app identifier |
 | `owner` | Optional caller label |

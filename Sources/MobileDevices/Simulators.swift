@@ -140,6 +140,9 @@ public struct SimulatorManager: Sendable {
 
     /// Boots the simulator and waits until it has finished booting.
     ///
+    /// When the wait fails or is cancelled after this call booted the simulator, it is shut down again:
+    /// the caller gets no outcome to clean up by.
+    ///
     /// - Returns: Whether this call booted it, so cleanup only shuts down what it started.
     @discardableResult
     public func boot(_ udid: String, timeout: Duration = .seconds(240)) async throws -> BootOutcome {
@@ -158,14 +161,32 @@ public struct SimulatorManager: Sendable {
                 command: ["xcrun", "simctl", "boot", udid], exitCode: output.exitCode,
                 output: output.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        try await waitUntilBooted(udid, timeout: timeout)
+        do {
+            try await waitForBootStatus(udid, bootIfNeeded: outcome == .booted, timeout: timeout)
+        } catch {
+            logger.error("Simulator did not finish booting", metadata: ["udid": "\(udid)", "outcome": "\(outcome)", "error": "\(error)"])
+            if outcome == .booted {
+                // A new task, because the current one may already be cancelled.
+                await Task { try? await shutdown(udid) }.value
+            }
+            throw error
+        }
         logger.info("Simulator booted", metadata: ["udid": "\(udid)", "outcome": "\(outcome)"])
         return outcome
     }
 
-    /// `simctl bootstatus <udid> -b`: blocks until SpringBoard and the data migrator are done.
+    /// `simctl bootstatus <udid>`: blocks until SpringBoard and the data migrator are done.
+    ///
+    /// Only waits. A simulator nobody boots never finishes, so the wait times out; use
+    /// ``boot(_:timeout:)`` to start one.
     public func waitUntilBooted(_ udid: String, timeout: Duration = .seconds(240)) async throws {
-        try await ToolRunner.run(Simctl(context: shell).bootStatus(device: udid, boot: true), timeout: timeout)
+        try await waitForBootStatus(udid, bootIfNeeded: false, timeout: timeout)
+    }
+
+    /// - Parameter bootIfNeeded: Passes `-b`, which boots a simulator that is shut down. Right only for one
+    ///   this process owns; for any other it would undo someone else's shutdown.
+    private func waitForBootStatus(_ udid: String, bootIfNeeded: Bool, timeout: Duration) async throws {
+        try await ToolRunner.run(Simctl(context: shell).bootStatus(device: udid, boot: bootIfNeeded), timeout: timeout)
     }
 
     /// Shuts the simulator down; a simulator that is already shut down is not an error.

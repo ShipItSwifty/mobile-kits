@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<testsuites>
+<testsuite name="TestResults" errors="0" tests="3" failures="0" time="1.229341875">
+<testcase classname="ProbeTests.LegacyTests" name="testFailsFirstIterationOnly" time="0.118709791">
+</testcase>
+<testcase classname="ProbeTests.LegacyTests" name="testPasses" time="0.118584584">
+</testcase>
+<testcase classname="ProbeTests.LegacyTests" name="testExpectedFailure" time="0.9920475">
+</testcase>
+</testsuite>
+</testsuites>

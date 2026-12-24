@@ -59,10 +59,8 @@ struct GradleOutputSelectionMetadataTests {
     @Test("Supplied metadata decides the variant without reading the file again")
     func usesSuppliedMetadata() {
         let file = URL(fileURLWithPath: "/nonexistent/app/build/outputs/apk/free/debug/output-metadata.json")
-        let selection = GradleOutputSelection(
-            tasks: [GradleTask(":app:assembleFreeDebug")], module: "/nonexistent/app", root: "/nonexistent")
-        #expect(selection.includes(file, fresh: false, metadata: ["variantName": "freeDebug"]))
-        #expect(!selection.includes(file, fresh: false, metadata: ["variantName": "paidRelease"]))
+        #expect(GradleOutput.variant(of: file, metadata: ["variantName": "paidRelease"]) == "paidRelease")
+        #expect(GradleOutput.variant(of: file, metadata: [:]) == "freeDebug", "older metadata has no variantName")
     }
 
     @Test("APK paths resolve next to the metadata file from parsed content")

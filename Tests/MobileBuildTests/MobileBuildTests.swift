@@ -159,7 +159,7 @@ struct GradleBuilderTests {
         try Data(#"{"elements": [{"outputFile": "app-debug-androidTest.apk"}]}"#.utf8)
             .write(to: testDirectory.appending(path: "output-metadata.json"))
         try Data().write(to: bundleDirectory.appending(path: "app-release.aab"))
-        let artifacts = GradleBuilder.outputs(projectDirectory: scratch.url.path, modules: ["app"], modifiedSince: .distantPast)
+        let artifacts = GradleBuilder.outputs(projectDirectory: scratch.url.path, modules: ["app"], modifiedSince: .distantPast).artifacts
         #expect(artifacts.map(\.kind) == [.aab, .apk, .testAPK])
         #expect(artifacts[1].path.hasSuffix("app/build/outputs/apk/debug/app-debug.apk"))
     }

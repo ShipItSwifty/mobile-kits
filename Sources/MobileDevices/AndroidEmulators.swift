@@ -10,6 +10,8 @@ import SwiftyShell
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 /// Options for booting an AVD.
@@ -21,7 +23,7 @@ public struct EmulatorBootOptions: Sendable, Equatable {
     public var wipeData: Bool
     /// Lets several emulators run from one AVD at once.
     public var readOnly: Bool
-    /// Console port (even, 5554–5682). Picks the first free one when `nil`.
+    /// Console port (even, 5554–5584). Reserves the first free one when `nil`.
     public var port: Int?
     public var additionalArguments: [String]
     /// Keeps the emulator a child of the caller instead of starting it in its own session, so it
@@ -63,6 +65,10 @@ public struct EmulatorInstance: Sendable, Equatable {
     public var logPath: String?
     /// The child process of an ``EmulatorBootOptions/attached`` emulator; `nil` when detached.
     public var process: (any SpawnedProcess)?
+    /// When the process started, so a later process that got the same pid is not taken for it.
+    private let startTime: Date?
+    /// Keeps the console port from being chosen by another start while this instance is in use.
+    var portReservation: EmulatorPortReservation?
 
     public init(avd: String, serial: String, pid: Int32, logPath: String? = nil, process: (any SpawnedProcess)? = nil) {
         self.avd = avd
@@ -70,6 +76,7 @@ public struct EmulatorInstance: Sendable, Equatable {
         self.pid = pid
         self.logPath = logPath
         self.process = process
+        self.startTime = ProcessIdentity.startTime(of: pid)
     }
 
     public static func == (lhs: EmulatorInstance, rhs: EmulatorInstance) -> Bool {
@@ -83,20 +90,22 @@ public struct EmulatorInstance: Sendable, Equatable {
         case exited(exitCode: Int32?)
     }
 
-    /// Non-blocking liveness check. A detached child that has exited stays a zombie until reaped, so
-    /// `kill(pid, 0)` alone reports it alive; `waitpid(WNOHANG)` both detects and reaps it.
+    /// Non-blocking liveness check. A pid that now belongs to another process counts as exited.
+    ///
+    /// The exit code is known only for an unreaped child of this process. ``AndroidEmulatorManager``
+    /// starts emulators through a runner that reaps them, so theirs is `nil`.
     public func liveness() -> Liveness {
         // An attached child is reaped by its own process handle; reaping it here would race that.
-        if process != nil { return kill(pid, 0) == 0 || errno == EPERM ? .running : .exited(exitCode: nil) }
-        var status: Int32 = 0
-        let result = waitpid(pid, &status, WNOHANG)
-        if result == pid {
-            let exited = (status & 0x7F) == 0
-            return .exited(exitCode: exited ? (status >> 8) & 0xFF : 128 + (status & 0x7F))
+        if process == nil, pid > 1 {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid {
+                let exited = (status & 0x7F) == 0
+                return .exited(exitCode: exited ? (status >> 8) & 0xFF : 128 + (status & 0x7F))
+            }
         }
-        if result == -1, errno == ECHILD {
-            return kill(pid, 0) == 0 ? .running : .exited(exitCode: nil)
-        }
+        guard ProcessIdentity.exists(pid) else { return .exited(exitCode: nil) }
+        if let startTime, ProcessIdentity.startTime(of: pid) != startTime { return .exited(exitCode: nil) }
         return .running
     }
 
@@ -116,11 +125,17 @@ public struct EmulatorInstance: Sendable, Equatable {
 public struct AndroidEmulatorManager: Sendable {
     private let shell: ShellContext
     private let devices: AndroidDeviceManager
+    private let ports: EmulatorPorts
     private let logger = Logger.forType(AndroidEmulatorManager.self)
 
     public init(shell: ShellContext = .init(), devices: AndroidDeviceManager? = nil) {
+        self.init(shell: shell, devices: devices, ports: .system)
+    }
+
+    init(shell: ShellContext, devices: AndroidDeviceManager?, ports: EmulatorPorts) {
         self.shell = shell
         self.devices = devices ?? AndroidDeviceManager(shell: shell)
+        self.ports = ports
     }
 
     // MARK: - AVDs
@@ -215,10 +230,15 @@ public struct AndroidEmulatorManager: Sendable {
         avd: String, options: EmulatorBootOptions, logPath: String?, listing: [AndroidDevice]?
     ) async throws -> EmulatorInstance {
         let port: Int
+        let reservation: EmulatorPortReservation?
         if let requested = options.port {
             port = requested
+            // The caller chose the port; holding it only keeps automatic choices away from it.
+            reservation = EmulatorPortReservation(port: requested, directory: ports.directory)
         } else {
-            port = try await freeConsolePort(listing: listing)
+            let chosen = try await reserveConsolePort(listing: listing)
+            port = chosen.port
+            reservation = chosen
         }
         logger.info(
             "Starting emulator",
@@ -234,8 +254,10 @@ public struct AndroidEmulatorManager: Sendable {
         if options.attached {
             do {
                 let process = try await emulator.spawn(teardown: .graceful)
-                return EmulatorInstance(
+                var instance = EmulatorInstance(
                     avd: avd, serial: "emulator-\(port)", pid: process.processIdentifier, logPath: nil, process: process)
+                instance.portReservation = reservation
+                return instance
             } catch let error as ShellError {
                 throw ToolRunner.map(error, argv: argv)
             }
@@ -248,17 +270,34 @@ public struct AndroidEmulatorManager: Sendable {
         } catch let error as ShellError {
             throw ToolRunner.map(error, argv: argv)
         }
-        return EmulatorInstance(avd: avd, serial: "emulator-\(port)", pid: pid, logPath: log)
+        var instance = EmulatorInstance(avd: avd, serial: "emulator-\(port)", pid: pid, logPath: log)
+        instance.portReservation = reservation
+        return instance
     }
 
-    /// Waits until the emulator has booted, failing fast if its process exits.
+    /// Waits until the emulator has booted, failing fast if its process exits or its serial turns out
+    /// to belong to an emulator running another AVD.
     public func waitUntilBooted(_ instance: EmulatorInstance, timeout: Duration = .seconds(300)) async throws {
-        try await devices.waitForBoot(instance.serial, timeout: timeout) {
+        let exited: @Sendable () -> MobileKitError? = {
             instance.isRunning()
                 ? nil
                 : MobileKitError.processExited(
                     description: "Emulator \(instance.avd)", exitCode: nil, logTail: instance.logTail())
         }
+        try await devices.waitForBoot(instance.serial, timeout: timeout, stop: exited)
+        // The serial only names a port. When another emulator held it first, that one answered.
+        if let error = exited() { throw error }
+        if let other = await otherAVD(on: instance) {
+            logger.error("Another AVD answers on the serial", metadata: ["serial": "\(instance.serial)", "avd": "\(instance.avd)"])
+            throw MobileKitError.invalidRequest("\(instance.serial) runs the AVD \(other), not \(instance.avd)")
+        }
+    }
+
+    /// The AVD that answers on the instance's serial when it is not the instance's own.
+    /// `nil` when it matches or the emulator does not say.
+    private func otherAVD(on instance: EmulatorInstance) async -> String? {
+        guard let name = try? await avdName(ofSerial: instance.serial), name != instance.avd else { return nil }
+        return name
     }
 
     /// Starts `avd` (or reuses an emulator already running it) and waits for boot.
@@ -288,23 +327,39 @@ public struct AndroidEmulatorManager: Sendable {
 
     /// Stops an emulator this caller started: `adb emu kill`, then SIGTERM/SIGKILL to its process
     /// group if it does not exit.
+    ///
+    /// `emu kill` goes to whatever emulator answers on the serial, so it is sent only while this
+    /// instance's process is alive and no other AVD answers there.
     public func stop(_ instance: EmulatorInstance, grace: Duration = .seconds(20)) async {
         logger.info("Stopping emulator", metadata: ["serial": "\(instance.serial)"])
-        _ = try? await ToolRunner.capture(Adb(context: shell).device(instance.serial).emuKill(), timeout: .seconds(15))
+        if !instance.isRunning() {
+            logger.info("Emulator process is already gone", metadata: ["serial": "\(instance.serial)"])
+        } else if await otherAVD(on: instance) != nil {
+            logger.warning("Another AVD answers on the serial; stopping only this process", metadata: ["serial": "\(instance.serial)"])
+        } else {
+            _ = try? await ToolRunner.capture(Adb(context: shell).device(instance.serial).emuKill(), timeout: .seconds(15))
+        }
         if let process = instance.process {
             _ = await process.teardownAndWait()
             return
         }
         let poller = Poller(timeout: grace, interval: .milliseconds(500))
         if (try? await poller.until("emulator exit") { instance.isRunning() ? nil : true }) != nil { return }
-        kill(-instance.pid, SIGTERM)
+        guard signalGroup(of: instance, SIGTERM) else { return }
         if (try? await Poller(timeout: .seconds(5), interval: .milliseconds(250)).until("emulator exit") {
             instance.isRunning() ? nil : true
         }) != nil {
             return
         }
         logger.warning("Emulator ignored SIGTERM; killing", metadata: ["serial": "\(instance.serial)"])
-        kill(-instance.pid, SIGKILL)
+        _ = signalGroup(of: instance, SIGKILL)
+    }
+
+    /// Signals the instance's process group, unless its process is gone. `kill(-1, …)` would reach every
+    /// process of the user, so pids below 2 are never signalled.
+    private func signalGroup(of instance: EmulatorInstance, _ signal: Int32) -> Bool {
+        guard instance.pid > 1, instance.isRunning() else { return false }
+        return kill(-instance.pid, signal) == 0
     }
 
     /// Recovers a hung emulator this caller started: stop it, cold boot the same AVD on the same
@@ -330,15 +385,11 @@ public struct AndroidEmulatorManager: Sendable {
         return restarted
     }
 
-    /// The first even console port in 5554–5682 that no running emulator uses.
-    func freeConsolePort(listing: [AndroidDevice]? = nil) async throws -> Int {
+    /// Reserves the first console port that no running or starting emulator uses.
+    func reserveConsolePort(listing: [AndroidDevice]? = nil) async throws -> EmulatorPortReservation {
         let current: [AndroidDevice]
         if let listing { current = listing } else { current = try await devices.list() }
-        let used = Set(current.compactMap(\.emulatorConsolePort))
-        guard let port = stride(from: 5554, through: 5682, by: 2).first(where: { !used.contains($0) }) else {
-            throw MobileKitError.invalidRequest("No free emulator console port between 5554 and 5682")
-        }
-        return port
+        return try ports.reserve(excluding: Set(current.compactMap(\.emulatorConsolePort)))
     }
 }
 

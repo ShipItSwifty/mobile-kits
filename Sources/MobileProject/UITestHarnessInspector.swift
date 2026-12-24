@@ -60,9 +60,9 @@ public struct UITestHarnessInspector: Sendable {
 
     /// Parses every Swift file under `root`.
     public func index(_ root: String) -> SwiftDeclarationIndex {
-        let base = URL(fileURLWithPath: root).standardizedFileURL
+        let base = InspectionRoot(root)
         var index = SwiftDeclarationIndex()
-        guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey]) else {
+        guard let walker = FileManager.default.enumerator(at: base.url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey]) else {
             return index
         }
         var files: [(String, URL)] = []
@@ -73,7 +73,7 @@ public struct UITestHarnessInspector: Sendable {
                 continue
             }
             guard url.pathExtension == "swift", (values?.fileSize ?? 0) <= maximumFileBytes else { continue }
-            files.append((String(url.standardizedFileURL.path.dropFirst(base.path.count + 1)), url))
+            files.append((base.relativePath(of: url), url))
         }
         for (relative, url) in files.sorted(by: { $0.0 < $1.0 }) {
             guard let source = try? String(contentsOf: url, encoding: .utf8) else { continue }

@@ -23,9 +23,10 @@ public struct FlutterMachineOutputParser: Sendable {
         var suiteFiles: [Int: String] = [:]
         var diagnostics: [ParsingDiagnostic] = []
         var recognized = false
-        for line in machineOutput.components(separatedBy: .newlines) {
+        // Events are separated by line feeds only. Messages can hold other Unicode line separators.
+        for line in machineOutput.utf8.split(separator: UInt8(ascii: "\n")) {
             try Task.checkCancellation()
-            guard let data = line.data(using: .utf8), let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let event = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                 let type = event["type"] as? String
             else { continue }
             recognized = true

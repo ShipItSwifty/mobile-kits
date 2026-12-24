@@ -26,11 +26,45 @@ public struct TestExecution: Sendable {
     public var status: Status
     public var exitCode: Int32
     public var output: ShellOutput
-    /// The argv that ran, for evidence.
+    /// The argv that ran, for evidence. Property, build setting, and other possibly secret values are masked.
     public var command: [String]
     /// Result bundles, JUnit directories, and event files the run wrote.
     public var artifacts: [String]
     public var durationSeconds: Double
+    /// Why the run may not have covered every test, or `nil` when nothing suggests that.
+    ///
+    /// Set when the tool failed although no reported test did (a crash after the first results, a coverage
+    /// threshold, a failed dependency), so the outcomes in ``run`` are not the whole story. ``run`` carries the same
+    /// text as an error diagnostic.
+    public private(set) var incompleteReason: String?
+
+    /// Whether ``incompleteReason`` is set. Such a run is not a pass even with no failing test.
+    public var isIncomplete: Bool { incompleteReason != nil }
+
+    /// - Parameter failure: A failure outside the tests that the runner found in the tool's output.
+    init(
+        run: ParsedTestRun, status: Status, exitCode: Int32, output: ShellOutput, command: [String], artifacts: [String],
+        durationSeconds: Double, failure: String? = nil
+    ) {
+        self.run = run
+        self.status = status
+        self.exitCode = exitCode
+        self.output = output
+        self.command = command
+        self.artifacts = artifacts
+        self.durationSeconds = durationSeconds
+        if let failure {
+            incompleteReason = failure
+        } else if exitCode != 0, run.summary.failed + run.summary.errored == 0 {
+            incompleteReason = "The test command exited \(exitCode) but reported no failing test; the results may be incomplete"
+        }
+        guard let incompleteReason else { return }
+        Logger.forType(TestExecution.self).warning("Test run may be incomplete", metadata: ["exitCode": "\(exitCode)"])
+        self.run = ParsedTestRun(
+            runner: run.runner, framework: run.framework, source: run.source, destinations: run.destinations, summary: run.summary,
+            suites: run.suites, testCases: run.testCases,
+            diagnostics: run.diagnostics + [.init(severity: .error, message: incompleteReason)])
+    }
 }
 
 /// Tests ran but reported nothing: a crash, a build failure, or a misconfigured runner.
@@ -45,7 +79,8 @@ public struct TestExecutionFailure: Error, Sendable, LocalizedError {
     public var log: String { [output.stdout, output.stderr].filter { !$0.isEmpty }.joined(separator: "\n") }
 }
 
-/// Runs `family`, returning its output whatever the exit status, with the elapsed time.
+/// Runs `family`, returning its output whatever the exit status, the argv that is safe to report, and
+/// the elapsed time.
 func execute<Family: RunnableCommandFamily>(
     _ family: Family, timeout: Duration? = nil
 ) async throws -> (ShellOutput, [String], Double) {
@@ -60,16 +95,17 @@ func execute<Family: RunnableCommandFamily>(
         output = try await command.run(in: family.context)
     } catch let ShellError.exitFailure(_, captured) {
         output = captured
-    } catch let error as ShellError {
+    } catch let shellError as ShellError {
+        let error = ToolRunner.map(shellError, argv: argv)
         logger.error("Test command did not finish", metadata: ["tool": "\(command.executableName)", "error": "\(error)"])
-        throw ToolRunner.map(error, argv: argv)
+        throw error
     }
     let elapsed = (clock.now - start).components
     let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
     logger.info(
         "Test command finished",
         metadata: ["tool": "\(command.executableName)", "exitCode": "\(output.exitCode)", "seconds": "\(seconds)"])
-    return (output, argv, seconds)
+    return (output, SensitiveArguments.redact(argv), seconds)
 }
 
 // MARK: - Xcode
@@ -137,7 +173,7 @@ public struct XcodeTestRunner: Sendable {
     /// `xcodebuild test`, building first.
     ///
     /// - Parameters:
-    ///   - resultBundlePath: Must not exist yet; xcodebuild refuses to overwrite one.
+    ///   - resultBundlePath: Must not exist yet; an existing one throws `MobileKitError.invalidRequest`.
     ///   - parallel: Parallel-testing switches appended to the request.
     public func test(
         _ request: XcodeBuildRequest,
@@ -241,6 +277,11 @@ public struct XcodeTestRunner: Sendable {
     }
 
     private func run(_ family: XcodeBuild, resultBundlePath: String) async throws -> TestExecution {
+        // xcodebuild would refuse to run and leave the old bundle, whose results would then be read as this run's.
+        guard !FileManager.default.fileExists(atPath: resultBundlePath) else {
+            logger.error("Result bundle already exists", metadata: ["bundle": "\(resultBundlePath)"])
+            throw MobileKitError.invalidRequest("A result bundle already exists at \(resultBundlePath)")
+        }
         let (log, argv, duration) = try await execute(family, timeout: timeout)
         guard FileManager.default.fileExists(atPath: resultBundlePath) else {
             throw TestExecutionFailure(
@@ -284,7 +325,8 @@ public struct XcodeTestRunner: Sendable {
 /// Where Gradle test tasks write JUnit XML, and how to tell a task that had nothing to run.
 public enum GradleTestResults {
     /// `<module>/build/test-results/<task>` for JVM unit tests and
-    /// `<module>/build/outputs/androidTest-results/connected` for connected tests. A
+    /// `<module>/build/outputs/androidTest-results/connected` for connected tests. Android's aggregate `test`
+    /// writes to its variants' directories (`testDebugUnitTest`), and `allTests` to one per target. A
     /// module-qualified task (`:app:testDebugUnitTest`) looks in that module only; an
     /// unqualified one in every module.
     public static func reportDirectories(projectDirectory: String, task: String) -> [URL] {
@@ -292,17 +334,25 @@ public enum GradleTestResults {
         guard let taskName = parts.last else { return [] }
         let root = URL(fileURLWithPath: projectDirectory).standardizedFileURL
         let connected = taskName.hasPrefix("connected")
-        func results(inBuild build: URL) -> URL? {
-            let url =
-                connected
-                ? build.appendingPathComponent("outputs/androidTest-results/connected", isDirectory: true)
-                : build.appendingPathComponent("test-results/\(taskName)", isDirectory: true)
+        func isDirectory(_ url: URL) -> Bool {
             var isDirectory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue ? url : nil
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        func results(inBuild build: URL) -> [URL] {
+            guard !connected else {
+                return [build.appendingPathComponent("outputs/androidTest-results/connected", isDirectory: true)].filter(isDirectory)
+            }
+            let reports = build.appendingPathComponent("test-results", isDirectory: true)
+            guard taskName == "test" || taskName == "allTests" else {
+                return [reports.appendingPathComponent(taskName, isDirectory: true)].filter(isDirectory)
+            }
+            return ((try? FileManager.default.contentsOfDirectory(atPath: reports.path)) ?? []).sorted()
+                .filter { $0 == taskName || (taskName == "test" ? $0.hasPrefix("test") && $0.hasSuffix("UnitTest") : $0.hasSuffix("Test")) }
+                .map { reports.appendingPathComponent($0, isDirectory: true) }.filter(isDirectory)
         }
         if parts.count > 1 {
             let module = root.appendingPathComponent(parts.dropLast().joined(separator: "/"), isDirectory: true)
-            return results(inBuild: module.appendingPathComponent("build", isDirectory: true)).map { [$0] } ?? []
+            return results(inBuild: module.appendingPathComponent("build", isDirectory: true))
         }
         var found: [URL] = []
         let dependencies: Set<String> = ["node_modules", "Pods", "DerivedData", "vendor"]
@@ -313,7 +363,7 @@ public enum GradleTestResults {
         while let url = walker.nextObject() as? URL {
             guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
             if url.lastPathComponent == "build" {
-                if let match = results(inBuild: url) { found.append(match) }
+                found += results(inBuild: url)
                 walker.skipDescendants()
             } else if dependencies.contains(url.lastPathComponent) {
                 walker.skipDescendants()
@@ -334,12 +384,25 @@ public enum GradleTestResults {
         return log.range(of: "(?m)^> Task " + name + " (?:NO-SOURCE|SKIPPED)\\s*$", options: .regularExpression) != nil
     }
 
+    /// Tasks Gradle reported as `FAILED` that are not among `testTasks`, such as a module that did not compile.
+    /// With `--continue` the other modules' results still arrive, so their failures alone do not show it.
+    static func failedOtherTasks(_ log: String, testTasks: Set<String>) -> [String] {
+        log.split(whereSeparator: \.isNewline).compactMap { line in
+            guard let match = line.wholeMatch(of: /> Task (\S+) FAILED\s*/) else { return nil }
+            let leaf = match.1.split(separator: ":").last.map(String.init) ?? ""
+            return testTasks.contains(leaf) || leaf.hasPrefix("connected") ? nil : String(match.1)
+        }
+    }
+
     /// Every report directory for `task`, merged into one run; `nil` when none exist.
+    ///
+    /// - Parameter repeatedCases: What several entries with one name are. See ``RepeatedTestCases``.
     public static func read(
         projectDirectory: String,
         task: String,
         framework: AppFramework? = nil,
-        runner: TestRunner = .gradle
+        runner: TestRunner = .gradle,
+        repeatedCases: RepeatedTestCases = .automatic
     ) async throws -> ParsedTestRun? {
         let directories = reportDirectories(projectDirectory: projectDirectory, task: task)
         guard !directories.isEmpty else { return nil }
@@ -347,7 +410,8 @@ public enum GradleTestResults {
         for directory in directories {
             runs.append(
                 try await JUnitTestParser().parse(
-                    reportDirectory: directory.path, runner: runner, framework: framework, identityRoot: projectDirectory))
+                    reportDirectory: directory.path, runner: runner, framework: framework, identityRoot: projectDirectory,
+                    repeatedCases: repeatedCases))
         }
         let destinations = runs.flatMap(\.destinations).reduce(into: [TestDestination]()) { if !$0.contains($1) { $0.append($1) } }
         return ParsedTestRun(
@@ -403,9 +467,14 @@ public struct GradleTestRunner: Sendable {
         if let run = try await GradleTestResults.read(projectDirectory: project.directory, task: task.name, framework: framework),
             run.hasResults
         {
+            let testTasks = Set(
+                artifacts.map { ($0 as NSString).lastPathComponent } + [task.name.split(separator: ":").last.map(String.init) ?? ""])
+            let failed = GradleTestResults.failedOtherTasks(log.stdout + "\n" + log.stderr, testTasks: testTasks)
             return TestExecution(
                 run: run, status: .completed, exitCode: log.exitCode, output: log, command: argv, artifacts: artifacts,
-                durationSeconds: duration)
+                durationSeconds: duration,
+                failure: log.exitCode == 0 || failed.isEmpty
+                    ? nil : "Gradle failed outside the tests, so some may not have run: \(failed.joined(separator: ", "))")
         }
         if log.exitCode == 0,
             GradleTestResults.taskHadNothingToRun(log.stdout, task: task.name)
@@ -429,7 +498,7 @@ public struct GradleTestRunner: Sendable {
 
 // MARK: - SwiftPM
 
-/// Runs `swift test` and reads its event stream.
+/// Runs `swift test` and reads both of its reports: the event stream for Swift Testing and the xUnit file for XCTest.
 public struct SwiftPMTestRunner: Sendable {
     private let shell: ShellContext
     private let output: BuildOutput
@@ -460,7 +529,11 @@ public struct SwiftPMTestRunner: Sendable {
         let directory = URL(fileURLWithPath: outputDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let events = directory.appendingPathComponent("events.jsonl").path
-        try? FileManager.default.removeItem(atPath: events)
+        let xunit = directory.appendingPathComponent("xctest.xml").path
+        // Results from a previous run must never be read as this run's.
+        for stale in [events, xunit, directory.appendingPathComponent("xctest-swift-testing.xml").path] {
+            try? FileManager.default.removeItem(atPath: stale)
+        }
         let attachments = directory.appendingPathComponent("attachments")
         try FileManager.default.createDirectory(at: attachments, withIntermediateDirectories: true)
         let family = SwiftPM(context: shell)
@@ -470,17 +543,46 @@ public struct SwiftPMTestRunner: Sendable {
             .scratchPath(scratchPath)
             .test(
                 parallel: .enabled(workers: workers), eventStreamOutputPath: events,
-                xunitOutput: directory.appendingPathComponent("xctest.xml").path,
+                xunitOutput: xunit,
                 attachmentsPath: attachments.path, codeCoverage: coverage ? true : nil,
                 skipBuild: skipBuild, filter: filter.map { [$0] } ?? [], skip: skip.map { [$0] } ?? []
             )
             .env(environment)
         let (log, argv, duration) = try await execute(family, timeout: timeout)
-        guard FileManager.default.fileExists(atPath: events), let run = try? SwiftEventParser().parse(path: events), run.hasResults else {
+        // `swift test` leaves out, or leaves empty, the report of a library that has no tests.
+        let reports = [events, xunit].filter {
+            ((try? FileManager.default.attributesOfItem(atPath: $0)[.size]) as? Int ?? 0) > 0
+        }
+        var runs: [ParsedTestRun] = []
+        for report in reports {
+            do {
+                runs.append(
+                    report == events
+                        ? try SwiftEventParser().parse(path: report)
+                        : try await JUnitTestParser().parse(reportDirectory: report, runner: .swiftTest, framework: .native))
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw error }
+                // One readable report must not hide that the other is broken.
+                throw TestExecutionFailure(
+                    command: argv, exitCode: log.exitCode, output: log,
+                    reason: "Could not read \((report as NSString).lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        runs = runs.filter(\.hasResults)
+        guard !runs.isEmpty else {
             throw TestExecutionFailure(command: argv, exitCode: log.exitCode, output: log, reason: "swift test reported no test outcomes")
         }
+        // Not `merging`, which prefixes identities by input: the two libraries' identities cannot clash, and a
+        // test keeps its own whether or not the package also uses the other library.
+        let run = ParsedTestRun(
+            runner: .swiftTest, framework: .native, source: events,
+            summary: TestSummary(
+                passed: runs.reduce(0) { $0 + $1.summary.passed }, failed: runs.reduce(0) { $0 + $1.summary.failed },
+                skipped: runs.reduce(0) { $0 + $1.summary.skipped }, flaky: runs.reduce(0) { $0 + $1.summary.flaky },
+                errored: runs.reduce(0) { $0 + $1.summary.errored }),
+            suites: runs.flatMap(\.suites), testCases: runs.flatMap(\.testCases), diagnostics: runs.flatMap(\.diagnostics))
         return TestExecution(
-            run: run, status: .completed, exitCode: log.exitCode, output: log, command: argv, artifacts: [events],
+            run: run, status: .completed, exitCode: log.exitCode, output: log, command: argv, artifacts: reports,
             durationSeconds: duration)
     }
 }
@@ -594,7 +696,7 @@ public struct JestTestRunner: Sendable {
         let start = clock.now
         let log = try await project.run(script: script, arguments: arguments, output: output, timeout: timeout)
         let elapsed = (clock.now - start).components
-        let argv = [project.packageManager.rawValue, "run", script, "--"] + arguments
+        let argv = SensitiveArguments.redact(project.runCommand(script: script, arguments: arguments))
         guard FileManager.default.fileExists(atPath: report.path),
             let run = try? await JestJSONTestParser().parse(jsonFilePath: report.path, framework: framework, identityRoot: project.root),
             run.hasResults

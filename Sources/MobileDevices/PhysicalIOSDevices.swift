@@ -201,21 +201,44 @@ public struct PhysicalIOSDeviceManager: Sendable {
         return process
     }
 
-    /// The process id of a running app, matched on its `.app` executable path.
+    /// The process id of a running app, or `nil` when it is not running or not installed.
+    ///
+    /// devicectl reports processes by executable path, not bundle id, so the app's installed location is
+    /// looked up first and matched against those paths.
+    ///
+    /// - Throws: `MobileKitError.unexpectedOutput` when devicectl leaves out the app's location or every
+    ///   executable path, since the app may then be running.
     public func runningProcessID(bundleID: String, on udid: String) async throws -> Int32? {
-        let output = try await ToolRunner.run(DeviceCtl(context: shell).processes(device: udid).jsonOutput(), timeout: .seconds(20))
-        return Self.processID(inProcessList: output.stdout, bundleID: bundleID)
+        let installed = try await apps(on: udid, bundleID: bundleID, options: .init(includeAllApps: true))
+        guard let app = installed.first(where: { $0.bundleIdentifier == bundleID }) else {
+            logger.debug("App is not installed", metadata: ["udid": "\(udid)"])
+            return nil
+        }
+        guard let location = app.url else {
+            throw MobileKitError.unexpectedOutput(tool: "devicectl device info apps", detail: "no install location for \(bundleID)")
+        }
+        let running = try await processes(on: udid)
+        guard running.isEmpty || running.contains(where: { $0.executable != nil }) else {
+            throw MobileKitError.unexpectedOutput(tool: "devicectl device info processes", detail: "no process reports its executable")
+        }
+        return Self.processID(in: running, appAt: location)
     }
 
-    /// devicectl reports processes by executable path, not bundle id; the app's `.app` name is
-    /// conventionally the last bundle-id segment (`com.example.Foo` → `Foo.app`).
-    static func processID(inProcessList json: String, bundleID: String) -> Int32? {
-        guard let root = try? JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)),
-            let processes = root.value(at: "result", "runningProcesses")?.arrayValue,
-            let name = bundleID.split(separator: ".").last
-        else { return nil }
-        return processes.lazy.compactMap(CoreDeviceProcess.parse).first { ($0.executable ?? "").contains("/\(name).app/") }?
-            .processIdentifier
+    /// The process whose executable is directly inside the app bundle at `location`. App extensions run from
+    /// `PlugIns/<name>.appex/` below it and do not count.
+    static func processID(in processes: [CoreDeviceProcess], appAt location: String) -> Int32? {
+        let bundle = path(location)
+        return processes.first { process in
+            process.executable.map { (path($0) as NSString).deletingLastPathComponent == bundle } ?? false
+        }?.processIdentifier
+    }
+
+    /// The path of a `file:` URL or plain path, without a trailing slash and with `/private/var` as `/var`:
+    /// devicectl uses both spellings.
+    private static func path(_ location: String) -> String {
+        var path = location.hasPrefix("file:") ? URL(string: location)?.path ?? location : location
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
     }
 
     /// Terminates an app; an app that is not running is not an error.

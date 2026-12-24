@@ -3,6 +3,9 @@ import Logging
 import MobileCore
 
 /// Parses Jest `--json --outputFile` results into a normalized ``ParsedTestRun``.
+///
+/// A test file that failed without a failing test (it did not compile, or a hook threw) becomes one errored test
+/// case that carries Jest's message, since Jest reports no test for it.
 public struct JestJSONTestParser: Sendable {
     private let logger: Logger
 
@@ -38,7 +41,7 @@ public struct JestJSONTestParser: Sendable {
         for suite in root.testResults {
             let suiteName = relative(suite.name)
             let suiteID = "jest-suite:\(suiteName)"
-            let cases = suite.assertionResults.map { assertion -> ParsedTestCase in
+            var cases = suite.assertionResults.map { assertion -> ParsedTestCase in
                 let stableID = "jest-case:\(suiteName)::\(assertion.fullName)"
                 return ParsedTestCase(
                     stableID: stableID,
@@ -53,6 +56,13 @@ public struct JestJSONTestParser: Sendable {
                     attempts: 1,
                     destinationID: destination.id
                 )
+            }
+            if suite.status == "failed", !cases.contains(where: { $0.status == .failed || $0.status == .errored }) {
+                cases.append(
+                    ParsedTestCase(
+                        stableID: "jest-case:\(suiteName)::<test file>", suite: suiteName, name: "Test file failed to run",
+                        status: .errored, message: suite.message?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                        file: suiteName, rerunSelector: .unsupported(rawIdentifier: suiteName), attempts: 1, destinationID: destination.id))
             }
 
             suites.append(
@@ -77,7 +87,7 @@ public struct JestJSONTestParser: Sendable {
                 passed: root.numPassedTests,
                 failed: root.numFailedTests,
                 skipped: root.numPendingTests,
-                errored: root.numRuntimeErrorTestSuites
+                errored: max(root.numRuntimeErrorTestSuites, testCases.filter { $0.status == .errored }.count)
             ),
             suites: suites,
             testCases: testCases.map { $0.copy(destinationID: destination.id) },
@@ -111,6 +121,8 @@ private struct JestJSONRoot: Decodable {
 
 private struct JestJSONSuite: Decodable {
     let name: String
+    let status: String?
+    let message: String?
     let assertionResults: [JestJSONAssertion]
 }
 

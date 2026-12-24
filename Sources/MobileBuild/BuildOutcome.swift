@@ -75,8 +75,9 @@ public struct BuildOutput: Sendable {
 /// The result of a build step.
 public struct BuildOutcome: Sendable {
     public var backend: BuildBackend
-    /// Artifacts the tool reported, in a stable order. Never guessed from conventional paths
-    /// when the tool can say; ``diagnostics`` explains any fallback.
+    /// Artifacts the tool reported, in a stable order. Where a tool records none (Gradle bundles, exported
+    /// IPAs), they are the files it wrote to its output directory, and ``diagnostics`` explains any that
+    /// this build may not have written.
     public var artifacts: [BuildArtifact]
     public var warnings: Int
     public var errors: Int
@@ -115,6 +116,7 @@ public struct BuildOutcome: Sendable {
 /// A build that ran and failed. Carries the full log for the caller to report.
 public struct BuildFailure: Error, Sendable, LocalizedError {
     public var backend: BuildBackend
+    /// The argv that ran, with `-P` property, build setting, and other possibly secret values masked.
     public var command: [String]
     public var exitCode: Int32
     public var output: ShellOutput
@@ -142,8 +144,8 @@ public struct XcodeBuildLogSummary: Sendable, Equatable {
         self.errorCount = errorCount
     }
 
-    /// Reads both streams without joining them: the first result line wins (standard output
-    /// first) and the counts add up.
+    /// Reads both streams without joining them: standard output's result line wins and the counts
+    /// add up.
     public static func parse(stdout: String, stderr: String) -> XcodeBuildLogSummary {
         let out = parse(stdout)
         let err = parse(stderr)
@@ -153,11 +155,13 @@ public struct XcodeBuildLogSummary: Sendable, Equatable {
     }
 
     /// Reads `** BUILD SUCCEEDED **`-style markers and clang/swift `file:line:col: warning:` lines.
+    ///
+    /// xcodebuild prints one marker per action (`clean build` prints two), so the last one is the result.
     public static func parse(_ log: String) -> XcodeBuildLogSummary {
         var summary = XcodeBuildLogSummary()
         for rawLine in log.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if summary.resultLine == nil, line.hasPrefix("**"), line.hasSuffix("**"),
+            if line.hasPrefix("**"), line.hasSuffix("**"),
                 line.contains("SUCCEEDED") || line.contains("FAILED")
             {
                 summary.resultLine = line
@@ -237,10 +241,11 @@ func runBuild<Family: RunnableCommandFamily>(
     } catch let ShellError.exitFailure(_, output) {
         logger.error("Build command failed", metadata: ["backend": "\(backend.rawValue)", "exitCode": "\(output.exitCode)"])
         throw BuildFailure(
-            backend: backend, command: argv, exitCode: output.exitCode, output: output,
+            backend: backend, command: SensitiveArguments.redact(argv), exitCode: output.exitCode, output: output,
             summary: summarize(output))
-    } catch let error as ShellError {
+    } catch let shellError as ShellError {
+        let error = ToolRunner.map(shellError, argv: argv)
         logger.error("Build command did not finish", metadata: ["backend": "\(backend.rawValue)", "error": "\(error)"])
-        throw ToolRunner.map(error, argv: argv)
+        throw error
     }
 }

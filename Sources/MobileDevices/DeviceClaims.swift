@@ -7,6 +7,8 @@ import Synchronization
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 /// A cooperative claim on one device, so concurrent tools and sessions stop driving each other's
@@ -26,7 +28,8 @@ public struct DeviceClaim: Codable, Equatable, Sendable {
     public var deviceName: String?
     /// A port the holder serves on for this device, if any.
     public var port: Int?
-    /// A long-lived process holding resources for this claim (e.g. a companion server).
+    /// A long-lived process holding resources for this claim (e.g. a companion server). When it is gone the
+    /// claim no longer blocks the device; see ``DeviceClaimStore/isAbandoned(_:)``.
     public var holderPID: Int32?
     /// Whether the claim's holder booted the device, so it may shut it down on release.
     public var bootedByLease: Bool
@@ -81,17 +84,22 @@ public enum ClaimAccess: Equatable, Sendable {
 
 /// One JSON file per device in a shared directory.
 ///
-/// Reads never modify anything: an expired claim reads as free but stays on disk until a caller
-/// that is taking the device (``acquire(platform:deviceID:deviceName:owner:holderPID:now:)``,
-/// ``reapExpired(now:)``) retires it under the device's ``DeviceSessionLock``, after running the
-/// consumer's `reaper` for whatever the old holder left running.
+/// A claim stops blocking its device when it expires or when its holder process is gone. Reads never
+/// modify anything: such a claim stays on disk until a caller that is taking the device
+/// (``acquire(platform:deviceID:deviceName:owner:holderPID:now:)``, ``reapExpired(now:)``) retires it
+/// under the device's ``DeviceSessionLock``, after running the consumer's `reaper` for whatever the
+/// old holder left running.
 public struct DeviceClaimStore: Sendable {
     public static let defaultTTL: TimeInterval = 60 * 60
 
     public let directory: URL
     public let ttl: TimeInterval
-    /// Stops what an expired claim's holder left running, before the claim file is removed.
-    /// Only the consumer knows what that is; `nil` leaves nothing to stop.
+    /// Stops what the holder of an expired or abandoned claim left running, before the claim file is
+    /// removed. Only the consumer knows what that is; `nil` leaves nothing to stop.
+    ///
+    /// It runs while the store holds the device's claim still, so a late renewal waits and then fails
+    /// instead of keeping a claim whose processes were stopped. It must not write to the store for
+    /// that same device, which would wait for itself.
     public let reaper: (@Sendable (DeviceClaim) -> Void)?
     private let logger = Logger.forType(DeviceClaimStore.self)
 
@@ -136,16 +144,38 @@ public struct DeviceClaimStore: Sendable {
         all(now: now).first { $0.id == id }
     }
 
-    /// Whether the device is free, owned by `claimID`, or held by another claim.
+    /// Whether the device is free, owned by `claimID`, or held by another claim. An abandoned claim
+    /// reads as free to everyone but its owner.
     public func access(deviceID: String, presenting claimID: String?, now: Date = Date()) -> ClaimAccess {
         guard let claim = claim(forDevice: deviceID, now: now) else { return .free }
-        return claim.id == claimID ? .owned(claim) : .claimedByOther(claim)
+        if claim.id == claimID { return .owned(claim) }
+        return isAbandoned(claim) ? .free : .claimedByOther(claim)
+    }
+
+    /// Whether the claim's holder process is gone, so nothing will renew or release it.
+    ///
+    /// `false` when the claim names no holder. A pid that another process has since taken counts as gone:
+    /// the real holder was running when the claim file was last written, so one that started later is
+    /// not it. Only meaningful on the host that wrote the claim.
+    public func isAbandoned(_ claim: DeviceClaim) -> Bool {
+        guard let pid = claim.holderPID, pid > 0 else { return false }
+        guard ProcessIdentity.exists(pid) else { return true }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL(deviceID: claim.deviceID).path)
+        guard let written = attributes?[.modificationDate] as? Date, let started = ProcessIdentity.startTime(of: pid) else { return false }
+        // Linux derives start times from a boot time in whole seconds.
+        return started > written.addingTimeInterval(2)
+    }
+
+    private func isStale(_ claim: DeviceClaim, at now: Date) -> Bool {
+        claim.isExpired(at: now) || isAbandoned(claim)
     }
 
     // MARK: - Writes
 
     /// Claims a device. Two processes racing for it cannot both win: the claim file is published
     /// with an exclusive hard link, so readers only ever see a complete record.
+    ///
+    /// An expired claim, or one whose holder process is gone, is retired first.
     ///
     /// - Throws: `MobileKitError.deviceClaimed` when someone else holds it.
     public func acquire(
@@ -194,41 +224,46 @@ public struct DeviceClaimStore: Sendable {
         if removed { logger.info("Released device", metadata: ["device": "\(claim.deviceID)", "claim": "\(claim.id)"]) }
     }
 
-    /// Retires every expired claim whose device no session is driving. Each device is re-read
+    /// Retires every expired or abandoned claim whose device no session is driving. Each device is re-read
     /// under its ``DeviceSessionLock``, so a claim taken meanwhile is never removed.
     @discardableResult
     public func reapExpired(now: Date = Date()) -> [DeviceClaim] {
-        stored().filter { $0.isExpired(at: now) }.compactMap { expired in
+        stored().filter { isStale($0, at: now) }.compactMap { expired in
             guard let lock = try? DeviceSessionLock(deviceID: expired.deviceID, store: self) else { return nil }
             defer { lock.release() }
             return reapIfExpired(deviceID: expired.deviceID, now: now)
         }
     }
 
-    /// Runs the reaper for the device's expired claim and removes it. The caller must hold the
-    /// device's ``DeviceSessionLock``.
+    /// Runs the reaper for the device's expired or abandoned claim and removes it. The caller must hold
+    /// the device's ``DeviceSessionLock``.
     @discardableResult
     public func reapIfExpired(deviceID: String, now: Date = Date()) -> DeviceClaim? {
         let url = fileURL(deviceID: deviceID)
-        guard let claim = read(url), claim.isExpired(at: now) else { return nil }
-        logger.info("Reaping expired claim", metadata: ["device": "\(deviceID)", "claim": "\(claim.id)"])
-        reaper?(claim)
-        guard removeIfStillStored(claim, expiredAt: now) else { return nil }
-        return claim
+        guard let seen = read(url), isStale(seen, at: now) else { return nil }
+        do {
+            // One step under the mutation lock: a renewal lands before it and keeps the claim, or after it
+            // and finds the claim gone. The reaper never runs for a claim that survives.
+            return try withMutationLock(deviceID: deviceID) {
+                guard let claim = read(url), isStale(claim, at: now) else { return nil }
+                logger.info("Reaping stale claim", metadata: ["device": "\(deviceID)", "claim": "\(claim.id)"])
+                reaper?(claim)
+                try FileManager.default.removeItem(at: url)
+                return claim
+            }
+        } catch {
+            logger.error("Could not reap device claim", metadata: ["device": "\(deviceID)", "claim": "\(seen.id)", "error": "\(error)"])
+            return nil
+        }
     }
 
     /// Removes the claim file only while it still holds `claim`, under the device's mutation lock,
     /// so a claim someone else took after the read is never deleted.
-    ///
-    /// - Parameter expiredAt: When set, the stored claim must also still be expired at that time,
-    ///   so a renewal that landed after the caller's read is kept.
-    @discardableResult
-    private func removeIfStillStored(_ claim: DeviceClaim, expiredAt now: Date? = nil) -> Bool {
+    private func removeIfStillStored(_ claim: DeviceClaim) -> Bool {
         let url = fileURL(deviceID: claim.deviceID)
         do {
             return try withMutationLock(deviceID: claim.deviceID) {
                 guard let current = read(url), current.id == claim.id else { return false }
-                if let now, !current.isExpired(at: now) { return false }
                 return (try? FileManager.default.removeItem(at: url)) != nil
             }
         } catch {
@@ -243,7 +278,7 @@ public struct DeviceClaimStore: Sendable {
     /// decide a write and the write itself are one step across processes.
     ///
     /// This is separate from ``DeviceSessionLock``, which is held for a whole session. The body
-    /// must stay short and must not take the lock again.
+    /// must stay short, apart from a consumer's reaper, and must not take the lock again.
     private func withMutationLock<T>(deviceID: String, _ body: () throws -> T) throws -> T {
         try ensureDirectory()
         let path = fileURL(deviceID: deviceID).appendingPathExtension("mutation-lock").path

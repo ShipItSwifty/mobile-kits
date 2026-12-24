@@ -201,7 +201,22 @@ struct SimulatorCaptureTests {
     @Test("Stopping an untracked pid falls back to kill -INT")
     func stopUntracked() async throws {
         let log = CommandLog()
-        try await manager(log: log).stopRecording(pid: 424_202)
-        #expect(log.all == [["kill", "-INT", "424202"]])
+        let simulators = manager(log: log) { command in
+            command.executableName == "ps"
+                ? ShellOutput(stdout: "/Applications/Xcode.app/simctl io U recordVideo --codec=h264 /tmp/out.mp4\n", exitCode: 0)
+                : ShellOutput(exitCode: 0)
+        }
+        try await simulators.stopRecording(pid: 424_202)
+        #expect(log.all == [["ps", "-ww", "-o", "args=", "-p", "424202"], ["kill", "-INT", "424202"]])
+    }
+
+    @Test("An untracked pid that is not a recording is never signalled", arguments: ["/usr/bin/vim notes.txt\n", ""])
+    func stopReusedPID(listing: String) async throws {
+        let log = CommandLog()
+        let simulators = manager(log: log) { _ in ShellOutput(stdout: listing, exitCode: listing.isEmpty ? 1 : 0) }
+        await #expect(throws: MobileKitError.notFound("No simulator recording is running with pid 424203")) {
+            try await simulators.stopRecording(pid: 424_203)
+        }
+        #expect(log.all.map(\.first) == ["ps"])
     }
 }

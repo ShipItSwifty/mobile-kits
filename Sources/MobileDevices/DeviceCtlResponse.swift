@@ -35,11 +35,7 @@ public struct DeviceCtlResponse: Sendable, Equatable {
             let info = document["info"]?.objectValue
         else {
             if output.exitCode != 0 {
-                let text = [output.stderr, output.stdout]
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                    .joined(separator: "\n")
-                throw MobileKitError.commandFailed(command: argv, exitCode: output.exitCode, output: text)
+                throw ToolRunner.commandFailed(argv: argv, output: output)
             }
             throw MobileKitError.unexpectedOutput(tool: "devicectl", detail: "no JSON result was written")
         }
@@ -70,7 +66,7 @@ public struct DeviceCtlResponse: Sendable, Equatable {
             reason: text("NSLocalizedFailureReason"),
             capability: text("CapabilityName"),
             deviceIdentifier: text("DeviceIdentifier"),
-            command: argv
+            command: SensitiveArguments.redact(argv)
         )
     }
 }

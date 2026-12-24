@@ -50,7 +50,7 @@ struct SimulatorManagerTests {
         }
         let outcome = try await SimulatorManager(shell: ShellContext(executor: executor)).boot("U")
         #expect(outcome == .alreadyBooted)
-        #expect(commands.withLock { $0 } == [["simctl", "boot", "U"], ["simctl", "bootstatus", "U", "-b"]])
+        #expect(commands.withLock { $0 } == [["simctl", "boot", "U"], ["simctl", "bootstatus", "U"]])
     }
 
     @Test("Racing another booter waits instead of failing")

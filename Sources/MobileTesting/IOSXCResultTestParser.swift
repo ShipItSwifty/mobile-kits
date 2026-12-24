@@ -7,6 +7,12 @@ import XcrunKit
 
 /// Parses iOS test results from an `.xcresult` bundle using `xcresulttool`.
 ///
+/// Each test is one ``ParsedTestCase`` per device and configuration, with the result Xcode gave the test. A
+/// parameterized test's arguments and a repeated test's iterations are not separate cases: one failing argument
+/// fails its test. A test that passed after a failed iteration (`-retry-tests-on-failure`) is flaky and records
+/// its `attempts`. An expected failure (`XCTExpectFailure`, `withKnownIssue`) counts as passed and carries
+/// `expected_failure` in its metadata.
+///
 /// The parser intentionally walks the compact JSON emitted by the current
 /// `xcresulttool get test-results summary/tests` commands rather than relying on
 /// one generated schema type. This keeps the parser more resilient across Xcode
@@ -235,20 +241,23 @@ private struct XCResultTestExtractor: Sendable {
             {
                 continue
             }
-            let status = status(from: nodeType, node: node)
-            guard let status, let identifier else { continue }
+            guard let identifier, let status = status(of: node, type: nodeType) else { continue }
 
             let suiteName = node.string(for: "parentName") ?? inferredSuiteName(from: identifier)
             let selector = onlyTestingSelector(from: identifier).map { value in
                 if identifier.split(separator: "/").count < 3, let target = node.string(for: "_testTarget") { return target + "/" + value }
                 return value
             }
-            // The first failure child supplies both the message and, when the node has none, the location.
-            let failureMessage = children.lazy.compactMap { $0.objectValue }.first { $0.string(for: "nodeType") == "Failure Message" }
+            // The first failure below the node supplies both the message and, when the node has none, the location.
+            // It is nested when an argument or a repetition failed.
+            let failure = firstFailureMessage(below: node)
+            let failureMessage = status == .failed || status == .errored ? failure : nil
+            let repetitions = repetitions(below: node)
+            let flaky = status == .passed && repetitions.failed
             let dimensions = [node.string(for: "_configuration"), node.string(for: "_device")].compactMap { $0 }
             let stableID = "xcresult-case:\(identifier)" + (dimensions.isEmpty ? "" : ":" + dimensions.joined(separator: ":"))
 
-            testCasesByID[stableID] = ParsedTestCase(
+            let parsed = ParsedTestCase(
                 stableID: stableID,
                 suite: suiteName,
                 name: displayName(from: identifier),
@@ -266,10 +275,17 @@ private struct XCResultTestExtractor: Sendable {
                 metadata: [
                     "configuration": node.string(for: "_configuration"), "device": node.string(for: "_device"),
                     "device_id": node.string(for: "_deviceID"), "runtime": node.string(for: "_runtime"),
+                    "expected_failure": isExpectedFailure(node) ? "true" : nil, "flaky": flaky ? "true" : nil,
+                    "first_failure": flaky ? failure?.string(for: "name").map { String($0.prefix(500)) } : nil,
                 ].compactMapValues { $0 },
+                attempts: repetitions.failed ? repetitions.count : nil,
+                totalDurationSeconds: repetitions.failed ? repetitions.seconds : nil,
                 destinationID: (node.string(for: "_deviceID").flatMap { destinationByDevice[$0] }
                     ?? node.string(for: "_device").flatMap { destinationByDevice[$0] })?.id
             )
+            // Two nodes for one test and environment are runs of the same test: the worse one decides.
+            if let known = testCasesByID[stableID], severity(known.status) >= severity(parsed.status) { continue }
+            testCasesByID[stableID] = parsed
         }
 
         if testCasesByID.isEmpty {
@@ -281,7 +297,25 @@ private struct XCResultTestExtractor: Sendable {
             )
         }
 
-        let summary = summarize(testCases: Array(testCasesByID.values), summaryJSON: summaryJSON)
+        var summary = summarize(testCases: Array(testCasesByID.values), summaryJSON: summaryJSON)
+        // The bundle's own failure count is a second source: a failure the tree did not show must not read as a pass.
+        let failing = summary.failed + summary.errored
+        let declared = summaryJSON.objectValue?.int(for: "failedTests") ?? 0
+        let environments =
+            (
+                testsJSON.objectValue?.array(for: "devices")?.count ?? 0,
+                testsJSON.objectValue?.array(for: "testPlanConfigurations")?.count ?? 0
+            )
+        if declared > failing, failing == 0 || environments.0 <= 1 && environments.1 <= 1 {
+            logger.warning("Result bundle declares more failures than its tests show", metadata: ["declared": "\(declared)"])
+            diagnostics.append(
+                ParsingDiagnostic(
+                    severity: failing == 0 ? .error : .warning,
+                    message: "The result bundle declares \(declared) failed tests but its test tree shows \(failing)."))
+            summary = TestSummary(
+                passed: summary.passed, failed: declared - summary.errored, skipped: summary.skipped, flaky: summary.flaky,
+                errored: summary.errored)
+        }
         let suites = suitesByID.values.sorted { $0.name < $1.name }
         let testCases = testCasesByID.values.sorted { $0.stableID < $1.stableID }
 
@@ -289,23 +323,26 @@ private struct XCResultTestExtractor: Sendable {
     }
 
     private func summarize(testCases: [ParsedTestCase], summaryJSON: JSONValue) -> TestSummary {
+        let flaky = testCases.filter { $0.metadata?["flaky"] == "true" }.count
         if testCases.contains(where: { $0.metadata?["configuration"] != nil || $0.metadata?["device"] != nil }) {
             return .init(
                 passed: testCases.filter { $0.status == .passed }.count, failed: testCases.filter { $0.status == .failed }.count,
-                skipped: testCases.filter { $0.status == .skipped }.count, errored: testCases.filter { $0.status == .errored }.count)
+                skipped: testCases.filter { $0.status == .skipped }.count, flaky: flaky,
+                errored: testCases.filter { $0.status == .errored }.count)
         }
         if let object = summaryJSON.objectValue {
             let metrics = object.object(for: "metrics") ?? object.object(for: "summary") ?? object
             let passed =
-                metrics.int(for: "passedTests")
+                metrics.int(for: "passedTests").map { $0 + (metrics.int(for: "expectedFailures") ?? 0) }
                 ?? metrics.int(for: "testsCount")
                 .flatMap { total in
                     let skipped = metrics.int(for: "skippedTests") ?? metrics.int(for: "testsSkippedCount") ?? 0
                     let failed = metrics.int(for: "failedTests") ?? metrics.int(for: "testsFailedCount") ?? 0
                     return max(total - skipped - failed, 0)
                 }
-            let failed =
-                metrics.int(for: "failedTests") ?? metrics.int(for: "testsFailedCount") ?? testCases.filter { $0.status == .failed }.count
+            let failed = max(
+                metrics.int(for: "failedTests") ?? metrics.int(for: "testsFailedCount") ?? 0,
+                testCases.filter { $0.status == .failed }.count)
             let skipped =
                 metrics.int(for: "skippedTests") ?? metrics.int(for: "testsSkippedCount")
                 ?? testCases.filter { $0.status == .skipped }.count
@@ -314,6 +351,7 @@ private struct XCResultTestExtractor: Sendable {
                 passed: passed ?? testCases.filter { $0.status == .passed }.count,
                 failed: failed,
                 skipped: skipped,
+                flaky: flaky,
                 errored: errored
             )
         }
@@ -322,29 +360,76 @@ private struct XCResultTestExtractor: Sendable {
             passed: testCases.filter { $0.status == .passed }.count,
             failed: testCases.filter { $0.status == .failed }.count,
             skipped: testCases.filter { $0.status == .skipped }.count,
+            flaky: flaky,
             errored: testCases.filter { $0.status == .errored }.count
         )
     }
 
-    private func status(from nodeType: String?, node: [String: JSONValue]) -> TestCaseStatus? {
-        let statusText =
-            node.string(for: "testStatus")
-            ?? node.string(for: "status")
-            ?? node.string(for: "result")
-            ?? node.string(for: "outcome")
+    /// The node's own result, which Xcode derives from everything below it. A test without one takes the worst
+    /// result of its arguments or repetitions.
+    private func status(of node: [String: JSONValue], type: String?) -> TestCaseStatus? {
+        if let own = reportedStatus(of: node, type: type) { return own }
+        guard type == "Test Case" || type == "Test Case Run" else { return nil }
+        return descendants(of: node).filter { ["Arguments", "Repetition"].contains($0.string(for: "nodeType") ?? "") }
+            .compactMap { reportedStatus(of: $0, type: "Test Case Run") }.max { severity($0) < severity($1) }
+    }
 
-        switch statusText?.lowercased() {
-        case "success", "passed": return .passed
+    private func severity(_ status: TestCaseStatus) -> Int {
+        switch status {
+        case .failed: 3
+        case .errored: 2
+        case .passed, .flaky: 1
+        case .skipped: 0
+        }
+    }
+
+    private func statusText(of node: [String: JSONValue]) -> String? {
+        (node.string(for: "testStatus") ?? node.string(for: "status") ?? node.string(for: "result") ?? node.string(for: "outcome"))?
+            .lowercased()
+    }
+
+    private func isExpectedFailure(_ node: [String: JSONValue]) -> Bool { statusText(of: node) == "expected failure" }
+
+    /// Every node below `node`, in document order.
+    private func descendants(of node: [String: JSONValue]) -> [[String: JSONValue]] {
+        (node.array(for: "children") ?? []).compactMap(\.objectValue).flatMap { [$0] + descendants(of: $0) }
+    }
+
+    private func firstFailureMessage(below node: [String: JSONValue]) -> [String: JSONValue]? {
+        descendants(of: node).first { $0.string(for: "nodeType") == "Failure Message" }
+    }
+
+    /// How often the test ran when repetitions are recorded, whether one failed, and the time all took. Each argument
+    /// of a parameterized test repeats on its own, so the count is that of the most repeated one.
+    private func repetitions(below node: [String: JSONValue]) -> (count: Int, failed: Bool, seconds: Double) {
+        var result = (count: 0, failed: false, seconds: 0.0)
+        for parent in [node] + descendants(of: node) {
+            let runs = (parent.array(for: "children") ?? []).compactMap(\.objectValue).filter { $0.string(for: "nodeType") == "Repetition" }
+            result.count = max(result.count, runs.count)
+            result.failed = result.failed || runs.contains { reportedStatus(of: $0, type: "Repetition") == .failed }
+            result.seconds += runs.reduce(0) { $0 + ($1.double(for: "durationInSeconds") ?? 0) }
+        }
+        return result
+    }
+
+    private func reportedStatus(of node: [String: JSONValue], type: String?) -> TestCaseStatus? {
+        switch statusText(of: node) {
+        case "success", "passed", "expected failure": return .passed
         case "failure", "failed": return .failed
         case "skipped": return .skipped
         case "error", "errored": return .errored
-        default: break
+        // Xcode reports a test it has no result for, such as one the runner never finished, as "unknown".
+        case "unknown" where type == "Test Case" || type == "Test Case Run": return .errored
+        default: return nil
         }
-
-        return nil
     }
 
-    private func collectObjects(from value: JSONValue, context: [String: JSONValue] = [:]) -> [[String: JSONValue]] {
+    /// The nodes that can describe a suite or a test. Below a test case only its runs per device and configuration
+    /// count; arguments, repetitions, and messages are details of the test.
+    private func collectObjects(
+        from value: JSONValue, context: [String: JSONValue] = [:], insideTestCase: Bool = false
+    ) -> [[String: JSONValue]] {
+        let runTypes = ["Test Case Run", "Test Plan Configuration", "Device"]
         switch value {
         case .object(let raw):
             var inherited = context
@@ -357,17 +442,13 @@ private struct XCResultTestExtractor: Sendable {
             if type == "Test Case" { inherited["_testIdentifier"] = raw["nodeIdentifier"] ?? raw["identifier"] }
             var object = raw
             for (key, value) in inherited { object[key] = value }
-            let children = raw.values.flatMap { collectObjects(from: $0, context: inherited) }
-            if type == "Test Case",
-                children.contains(where: {
-                    ["Test Case Run", "Test Plan Configuration", "Device"].contains($0.string(for: "nodeType") ?? "")
-                        && $0.string(for: "result") != nil
-                })
-            {
-                return children
+            let children = raw.values.flatMap {
+                collectObjects(from: $0, context: inherited, insideTestCase: insideTestCase || type == "Test Case")
             }
+            if type == "Test Case" { return children.contains { $0.string(for: "result") != nil } ? children : [object] }
+            if insideTestCase, !runTypes.contains(type ?? "") { return children }
             return [object] + children
-        case .array(let array): return array.flatMap { collectObjects(from: $0, context: context) }
+        case .array(let array): return array.flatMap { collectObjects(from: $0, context: context, insideTestCase: insideTestCase) }
         default: return []
         }
     }
