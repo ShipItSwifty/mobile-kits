@@ -158,10 +158,15 @@ struct CoreDeviceOperationsTests {
     func terminateNotRunning() async throws {
         let (manager, log) = manager { _ in
             ShellOutput(
-                stdout: #"{"result": {"runningProcesses": [{"processIdentifier": 1, "executable": "file:///sbin/launchd"}]}}"#, exitCode: 0)
+                stdout: #"""
+                    {"info": {"outcome": "success"}, "result": {
+                      "apps": [{"bundleIdentifier": "com.example.Jot", "url": "file:///private/var/containers/Bundle/Application/X/Jot.app/"}],
+                      "runningProcesses": [{"processIdentifier": 1, "executable": "file:///sbin/launchd"}]}}
+                    """#, exitCode: 0)
         }
         try await manager.terminate(bundleID: "com.example.Jot", on: Self.udid)
-        #expect(log.commands.count == 1)
+        #expect(log.commands.count == 2)
+        #expect(!log.commands.contains { $0.contains("signal") })
     }
 
     // MARK: - Port forwarding

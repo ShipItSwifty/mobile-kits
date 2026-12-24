@@ -76,7 +76,16 @@ public struct JavaScriptProject: Sendable {
             context: shell)
     }
 
-    /// Runs a `package.json` script (`<manager> run <script> -- <arguments>`) and returns its
+    /// The argv ``run(script:arguments:environment:output:timeout:)`` uses: `<manager> run <script> <arguments>`.
+    ///
+    /// Only npm needs `--` before a script's own arguments. pnpm and Yarn hand it on, and Jest then reads the options
+    /// after it as test paths.
+    public func runCommand(script name: String, arguments: [String] = []) -> [String] {
+        let separator = packageManager == .npm && !arguments.isEmpty ? ["--"] : []
+        return [packageManager.rawValue, "run", name] + separator + arguments
+    }
+
+    /// Runs a `package.json` script (``runCommand(script:arguments:)``) and returns its
     /// output whatever the exit status: a failing test script is a result, not an error.
     ///
     /// - Parameters:
@@ -94,7 +103,7 @@ public struct JavaScriptProject: Sendable {
             throw MobileKitError.notFound("No '\(name)' script in \(root)/package.json")
         }
         let command = Command(packageManager.rawValue)
-            .args(["run", name] + (arguments.isEmpty ? [] : ["--"] + arguments))
+            .args(Array(runCommand(script: name, arguments: arguments).dropFirst()))
             .workingDirectory(root)
             .env(environment)
             .stdout(output.stdout)

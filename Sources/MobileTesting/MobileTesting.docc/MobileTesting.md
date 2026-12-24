@@ -33,6 +33,7 @@ See <doc:RunningTests> for execution and offline parsing examples.
 
 - ``IOSXCResultTestParser``
 - ``JUnitTestParser``
+- ``RepeatedTestCases``
 - ``FlutterMachineOutputParser``
 - ``JestJSONTestParser``
 - ``SwiftEventParser``

@@ -68,9 +68,10 @@ extension SimulatorManager {
         let process: any SpawnedProcess
         do {
             process = try await recorder.spawn(teardown: .interruptThenTerminate)
-        } catch let error as ShellError {
+        } catch let shellError as ShellError {
+            let error = ToolRunner.map(shellError, argv: ["xcrun"] + recorder.command().arguments)
             logger.error("Simulator recording failed to start", metadata: ["udid": "\(udid)", "error": "\(error)"])
-            throw ToolRunner.map(error, argv: ["xcrun"] + recorder.command().arguments)
+            throw error
         }
         await SimulatorRecordingRegistry.shared.register(process)
         logger.info("Simulator recording started", metadata: ["udid": "\(udid)", "pid": "\(process.processIdentifier)"])
@@ -81,7 +82,10 @@ extension SimulatorManager {
     ///
     /// A recording this process started is sent SIGINT and awaited for up to `timeout` (then torn
     /// down). A pid that is not tracked here, e.g. one started by an earlier run, gets
-    /// `kill -INT <pid>` instead and is not awaited.
+    /// `kill -INT <pid>` instead and is not awaited, once `ps` shows it is a `recordVideo` process:
+    /// the recording may be over and its pid another program's.
+    ///
+    /// - Throws: `MobileKitError.notFound` when an untracked pid is not a running recording.
     public func stopRecording(pid: Int32, timeout: Duration = .seconds(20)) async throws {
         logger.info("Stopping simulator recording", metadata: ["pid": "\(pid)"])
         if let process = await SimulatorRecordingRegistry.shared.remove(pid: pid) {
@@ -92,10 +96,25 @@ extension SimulatorManager {
             }
             _ = await RecordingProcess.waitForExit(process, timeout: timeout)
         } else {
+            guard try await Self.isRecordingProcess(pid, shell: shell) else {
+                logger.error("The pid is not a simulator recording", metadata: ["pid": "\(pid)"])
+                throw MobileKitError.notFound("No simulator recording is running with pid \(pid)")
+            }
             try await ToolRunner.run(
                 Command("kill", arguments: ["-INT", String(pid)]), context: shell)
         }
         logger.info("Simulator recording stopped", metadata: ["pid": "\(pid)"])
+    }
+
+    /// Whether `ps` shows `pid` running `recordVideo`. `ps` exits 1 for a pid that does not exist.
+    private static func isRecordingProcess(_ pid: Int32, shell: ShellContext) async throws -> Bool {
+        do {
+            let listing = try await ToolRunner.run(
+                Command("ps", arguments: ["-ww", "-o", "args=", "-p", String(pid)]).timeout(.seconds(30)), context: shell)
+            return listing.stdout.split(whereSeparator: \.isWhitespace).contains("recordVideo")
+        } catch MobileKitError.commandFailed {
+            return false
+        }
     }
 
     /// Whether `pid` is a recording started through this library that has not been stopped.

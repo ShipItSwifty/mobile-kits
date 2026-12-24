@@ -53,7 +53,8 @@ public struct GradleModule: Codable, Sendable, Hashable {
     public var appliesKotlinMultiplatform: Bool
     /// `namespace = "…"`: the R/BuildConfig package, not necessarily the installed id.
     public var namespace: String?
-    /// `applicationId = "…"`: the installed package. `nil` when computed or inherited.
+    /// `applicationId = "…"` in `defaultConfig`: the installed package, before any flavor's own id or suffix. `nil`
+    /// when computed, inherited, or set by flavors only.
     public var applicationID: String?
     /// `testApplicationId`, else `<applicationId>.test` when an application id is declared.
     public var testApplicationID: String?
@@ -115,15 +116,16 @@ public struct RepositoryInspector: Sendable {
     }
 
     public func inspect(_ rootPath: String) -> RepositoryInspection {
-        let root = URL(fileURLWithPath: rootPath).standardizedFileURL
+        let inspected = InspectionRoot(rootPath)
+        let root = inspected.url
         logger.info("Inspecting repository", metadata: ["root": "\(root.path)"])
         var result = RepositoryInspection(
-            root: root.path, frameworks: [], backends: [], xcodeProjects: [], xcodeWorkspaces: [], testPlans: [], swiftPackages: [],
+            root: URL(fileURLWithPath: rootPath).standardizedFileURL.path, frameworks: [], backends: [], xcodeProjects: [],
+            xcodeWorkspaces: [], testPlans: [], swiftPackages: [],
             gradleRoots: [], gradleModules: [], projectGenerators: [], testDirectories: [], limitations: [])
         var frameworks: [AppFramework: [Evidence]] = [:]
         var backends: [BuildBackend: [Evidence]] = [:]
         var visited = 0
-        let rootDepth = root.pathComponents.count
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else {
             result.limitations.append("Cannot read \(root.path)")
             return result
@@ -135,15 +137,14 @@ public struct RepositoryInspector: Sendable {
                 break
             }
             let name = url.lastPathComponent
-            let relative = String(url.standardizedFileURL.path.dropFirst(root.path.count)).trimmingCharacters(
-                in: CharacterSet(charactersIn: "/"))
+            let relative = inspected.relativePath(of: url)
             let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             if isDirectory {
                 if excludedDirectories.contains(name) || (name.hasPrefix(".") && name != ".") {
                     walker.skipDescendants()
                     continue
                 }
-                if url.pathComponents.count - rootDepth >= maximumDepth { walker.skipDescendants() }
+                if relative.split(separator: "/").count >= maximumDepth { walker.skipDescendants() }
                 switch url.pathExtension {
                 case "xcodeproj":
                     result.xcodeProjects.append(relative)
@@ -160,6 +161,9 @@ public struct RepositoryInspector: Sendable {
                 if name.hasSuffix("UITests") || name.hasSuffix("Tests") || name == "integration_test" || name == "androidTest" {
                     result.testDirectories.append(relative)
                 }
+                if name == "commonMain", url.deletingLastPathComponent().lastPathComponent == "src" {
+                    frameworks[.kmp, default: []].append(Evidence(path: relative, detail: "commonMain source set"))
+                }
                 continue
             }
             let directory = (relative as NSString).deletingLastPathComponent
@@ -173,21 +177,25 @@ public struct RepositoryInspector: Sendable {
             case "settings.gradle", "settings.gradle.kts":
                 result.gradleRoots.append(directory.isEmpty ? "." : directory)
                 backends[.gradle, default: []].append(Evidence(path: relative))
-                result.gradleModules += Self.gradleModules(settings: url, root: root)
+                result.gradleModules += Self.gradleModules(settings: url, root: inspected)
             case "pubspec.yaml":
-                if let text = try? String(contentsOf: url, encoding: .utf8), let line = Self.line(matching: #"^flutter:"#, in: text) {
-                    frameworks[.flutter, default: []].append(Evidence(path: relative, line: line, detail: "flutter:"))
-                    backends[.flutter, default: []].append(Evidence(path: relative, line: line))
+                let pubspec = FlutterPubspec(url)
+                if pubspec.isApp {
+                    frameworks[.flutter, default: []].append(Evidence(path: relative, line: pubspec.flutterLine, detail: "flutter:"))
+                }
+                if pubspec.isApp || pubspec.isPlugin {
+                    backends[.flutter, default: []].append(Evidence(path: relative, line: pubspec.flutterLine))
                 }
             case "package.json":
-                if let dependency = Self.reactNativeDependency(url) {
+                if !ReactNativeRule.isVendored(directory),
+                    let dependency = ReactNativeRule.dependency(url, includingDevelopment: directory.isEmpty)
+                {
                     frameworks[.reactNative, default: []].append(Evidence(path: relative, detail: dependency))
                     backends[.reactNative, default: []].append(Evidence(path: relative, detail: dependency))
                 }
-            case "build.gradle", "build.gradle.kts", "libs.versions.toml":
-                if let text = try? String(contentsOf: url, encoding: .utf8),
-                    let line = Self.line(
-                        matching: #"kotlin\("multiplatform"\)|org\.jetbrains\.kotlin\.multiplatform|kotlin-multiplatform"#, in: text)
+            case "build.gradle", "build.gradle.kts":
+                if let script = GradlePlugins.read(directory: url.deletingLastPathComponent(), root: inspected), script.file == name,
+                    let line = script.plugins.lines[GradlePlugins.kotlinMultiplatform]
                 {
                     frameworks[.kmp, default: []].append(Evidence(path: relative, line: line, detail: "Kotlin Multiplatform plugin"))
                 }
@@ -205,6 +213,7 @@ public struct RepositoryInspector: Sendable {
         if frameworks.isEmpty, !result.xcodeProjects.isEmpty || !result.gradleRoots.isEmpty || !result.swiftPackages.isEmpty {
             frameworks[.native] = (result.xcodeProjects + result.gradleRoots.map { $0 + "/settings.gradle" }).map { Evidence(path: $0) }
         }
+        if frameworks.isEmpty, backends.isEmpty { result.limitations.append("No project files were found in \(result.root)") }
         result.frameworks = frameworks.keys.sorted { $0.rawValue < $1.rawValue }.map {
             Finding($0, evidence: frameworks[$0] ?? [], strength: $0 == .native ? .heuristic : .declared)
         }
@@ -224,51 +233,16 @@ public struct RepositoryInspector: Sendable {
 
     // MARK: - File readers
 
-    static func line(matching pattern: String, in text: String) -> Int? {
-        for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
-        where line.range(of: pattern, options: .regularExpression) != nil {
-            return index + 1
-        }
-        return nil
-    }
-
-    static func reactNativeDependency(_ url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        let dependencies = (json["dependencies"] as? [String: Any] ?? [:]).merging(json["devDependencies"] as? [String: Any] ?? [:]) {
-            a, _ in a
-        }
-        if let version = dependencies["react-native"] { return "react-native \(version)" }
-        if let version = dependencies["expo"] { return "expo \(version)" }
-        return nil
-    }
-
     /// Modules from `include(":app", ":feature:login")` / `include ':app'` in a settings file.
     /// Computed includes are not evaluated; they are simply absent.
-    static func gradleModules(settings: URL, root: URL) -> [GradleModule] {
-        guard let text = try? String(contentsOf: settings, encoding: .utf8) else { return [] }
-        let base = settings.deletingLastPathComponent()
-        var modules: [GradleModule] = []
-        let regex = try? NSRegularExpression(pattern: #"['"](:[\w\-:.]+)['"]"#)
-        for line in text.split(separator: "\n") where line.contains("include") {
-            let string = String(line)
-            for match in regex?.matches(in: string, range: NSRange(string.startIndex..., in: string)) ?? [] {
-                guard let range = Range(match.range(at: 1), in: string) else { continue }
-                let path = String(string[range])
-                let directory = base.appendingPathComponent(path.split(separator: ":").joined(separator: "/"))
-                modules.append(gradleModule(path: path, directory: directory, root: root))
-            }
-        }
-        return modules
+    static func gradleModules(settings: URL, root: InspectionRoot) -> [GradleModule] {
+        GradleSettings.modules(settings).map { gradleModule(path: $0.path, directory: $0.directory, root: root) }
     }
 
-    static func gradleModule(path: String, directory: URL, root: URL) -> GradleModule {
-        let text =
-            ["build.gradle.kts", "build.gradle"].lazy
-            .compactMap { try? String(contentsOf: directory.appendingPathComponent($0), encoding: .utf8) }
-            .first ?? ""
-        func literal(_ key: String) -> String? {
+    static func gradleModule(path: String, directory: URL, root: InspectionRoot) -> GradleModule {
+        let script = GradlePlugins.read(directory: directory, root: root)
+        let text = script?.text ?? ""
+        func literal(_ key: String, in text: String) -> String? {
             let pattern = #"\b"# + key + #"\s*=?\s*["']([^"'$]+)["']"#
             guard let regex = try? NSRegularExpression(pattern: pattern),
                 let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -276,17 +250,20 @@ public struct RepositoryInspector: Sendable {
             else { return nil }
             return String(text[range])
         }
-        let applicationID = literal("applicationId")
+        // A product flavor can set its own id, so only the default configuration's counts as the module's.
+        func defaultConfig(_ key: String) -> String? {
+            GradleSettings.block("defaultConfig", in: text).flatMap { literal(key, in: $0) } ?? literal(#"defaultConfig\."# + key, in: text)
+        }
+        func applies(_ id: String) -> Bool { script?.plugins.applies(id) == true }
+        let applicationID = defaultConfig("applicationId")
         return GradleModule(
             path: path,
-            directory: String(directory.standardizedFileURL.path.dropFirst(root.path.count)).trimmingCharacters(
-                in: CharacterSet(charactersIn: "/")),
-            appliesAndroidApplication: text.contains("com.android.application") || text.contains("android.application"),
-            appliesAndroidLibrary: text.contains("com.android.library") || text.contains("android.library"),
-            appliesKotlinMultiplatform: text.contains("kotlin(\"multiplatform\")") || text.contains("kotlin.multiplatform")
-                || text.contains("kotlinMultiplatform"),
-            namespace: literal("namespace"),
+            directory: root.relativePath(of: directory),
+            appliesAndroidApplication: applies(GradlePlugins.androidApplication),
+            appliesAndroidLibrary: applies(GradlePlugins.androidLibrary),
+            appliesKotlinMultiplatform: applies(GradlePlugins.kotlinMultiplatform),
+            namespace: literal("namespace", in: text),
             applicationID: applicationID,
-            testApplicationID: literal("testApplicationId") ?? applicationID.map { $0 + ".test" })
+            testApplicationID: defaultConfig("testApplicationId") ?? applicationID.map { $0 + ".test" })
     }
 }

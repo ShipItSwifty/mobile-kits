@@ -55,6 +55,7 @@ struct RepositoryInspectorTests {
                 "flutter_app/pubspec.yaml": "name: x\nflutter:\n  uses-material-design: true\n",
                 "kmp/gradle/libs.versions.toml": "[plugins]\nkotlinMultiplatform = { id = \"org.jetbrains.kotlin.multiplatform\" }\n",
                 "kmp/settings.gradle.kts": "include(\":shared\", \":androidApp\")\n",
+                "kmp/shared/build.gradle.kts": "plugins {\n    alias(libs.plugins.kotlinMultiplatform)\n}\n",
                 "MODULE.bazel": "", "tuist_app/Project.swift": "", "tuist_app/Tuist/Package.swift": "",
                 "pkg/Package.swift": "// swift-tools-version: 6.2",
             ], in: scratch)

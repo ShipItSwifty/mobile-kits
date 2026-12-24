@@ -235,15 +235,28 @@ public struct AndroidDeviceManager: Sendable {
     ) async throws {
         let component: String
         if let activity {
-            component = "\(package)/\(activity)"
+            component = activity.contains("/") ? activity : "\(package)/\(activity)"
         } else {
             component = try await launchableActivity(package: package, on: serial)
         }
         logger.info("Launching app", metadata: ["serial": "\(serial)", "package": "\(package)"])
         let intent = AdbIntent(
             component: component, extras: extras.sorted { $0.key < $1.key }.map { AdbIntentExtra.string($0.key, $0.value) })
-        try await ToolRunner.run(adb(serial).amStartActivity(intent), timeout: .seconds(60))
+        try await startActivity(intent, on: serial, timeout: .seconds(60))
         logger.info("Launched app", metadata: ["serial": "\(serial)", "package": "\(package)"])
+    }
+
+    /// Runs `am start`, treating a reported error as a failure whatever the exit status.
+    ///
+    /// Recent Android versions exit 1 when nothing was started; older ones print the error and exit 0.
+    func startActivity(_ intent: AdbIntent, on serial: String, timeout: Duration) async throws {
+        let command = adb(serial).amStartActivity(intent)
+        let output = try await ToolRunner.run(command, timeout: timeout)
+        let reported = (output.stdout + "\n" + output.stderr).split(whereSeparator: \.isNewline)
+            .contains { $0.hasPrefix("Error:") || $0.hasPrefix("Error type ") }
+        guard reported else { return }
+        logger.error("am start reported an error", metadata: ["serial": "\(serial)"])
+        throw ToolRunner.commandFailed(argv: ["adb"] + command.command().arguments, output: output)
     }
 
     /// Starts the app with ``AndroidLaunchOptions``: optional force-stop, `--activity-clear-top`,
@@ -262,7 +275,7 @@ public struct AndroidDeviceManager: Sendable {
         }
         let intent = Self.launchIntent(
             component: component, arguments: options.arguments, environment: options.environment, clearTop: options.clearTop)
-        try await ToolRunner.run(adb(serial).amStartActivity(intent), timeout: .seconds(60))
+        try await startActivity(intent, on: serial, timeout: .seconds(60))
         logger.info("Launched app", metadata: ["serial": "\(serial)", "package": "\(package)"])
     }
 

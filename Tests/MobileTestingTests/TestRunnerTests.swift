@@ -131,6 +131,7 @@ struct TestRunnerTests {
         defer { try? scratch.remove() }
         let fixture = Self.fixtures.appending(path: "gradle-test-retry/build/test-results/test/TEST-probe.ProbeTest.xml")
         let data = try Data(contentsOf: fixture)
+        try Data("retry { maxRetries = 2 }".utf8).write(to: scratch.url.appending(path: "build.gradle.kts"))
         for module in ["app", "lib"] {
             let reports = scratch.url.appending(path: "\(module)/build/test-results/test")
             try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)

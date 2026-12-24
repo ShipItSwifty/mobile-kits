@@ -300,14 +300,16 @@ public struct XcodeBuilder: Sendable {
             .settingStdoutDestination(output.stdout)
             .settingStderrDestination(output.stderr)
         for option in additionalOptions { xcodebuild = xcodebuild.option(option) }
+        // An export directory is often reused, so an IPA under another name can remain from an earlier export.
+        let existing = ipaFiles(in: exportPath)
         let family = xcodebuild.exportArchive(archivePath: archivePath, exportPath: exportPath, exportOptionsPlist: plist.path)
         let (log, duration) = try await runBuild(family, backend: .xcodebuild, timeout: timeout) {
             XcodeBuildLogSummary.parse(stdout: $0.stdout, stderr: $0.stderr).resultLine
         }
-        let ipas = ((try? FileManager.default.contentsOfDirectory(atPath: exportPath)) ?? []).sorted().filter { $0.hasSuffix(".ipa") }
+        let ipas = ipaFiles(in: exportPath).filter { existing[$0.key] != $0.value }.keys.sorted()
         return outcome(
             log, duration: duration,
-            artifacts: ipas.map { BuildArtifact(kind: .ipa, path: (exportPath as NSString).appendingPathComponent($0)) },
+            artifacts: ipas.map { BuildArtifact(kind: .ipa, path: $0) },
             diagnostics: ipas.isEmpty && options.destination == "export" ? ["export wrote no .ipa to \(exportPath)"] : [])
     }
 
@@ -400,9 +402,10 @@ public struct XcodeTargetSettings: Sendable, Equatable {
 
     /// Parses `xcodebuild -showBuildSettings -json`.
     public static func parse(_ json: String) throws -> [XcodeTargetSettings] {
-        // xcodebuild can print warnings before the JSON array.
-        let start = json.firstIndex(of: "[") ?? json.startIndex
-        guard let array = try? JSONSerialization.jsonObject(with: Data(json[start...].utf8)) as? [[String: Any]] else {
+        // xcodebuild can print warnings and resolved packages before the JSON array, with brackets of their own.
+        let starts = json.indices.filter { json[$0] == "[" && ($0 == json.startIndex || json[json.index(before: $0)].isNewline) }
+        let array = starts.lazy.compactMap { try? JSONSerialization.jsonObject(with: Data(json[$0...].utf8)) as? [[String: Any]] }.first
+        guard let array else {
             throw MobileKitError.unexpectedOutput(tool: "xcodebuild -showBuildSettings -json", detail: String(json.prefix(200)))
         }
         return array.map { entry in

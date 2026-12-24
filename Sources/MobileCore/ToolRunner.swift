@@ -20,6 +20,9 @@ extension Command {
 
 /// Runs command families and turns SwiftyShell failures into ``MobileKitError``s that carry the
 /// argv and output, so callers can report what failed without re-deriving the command.
+///
+/// Values that can hold credentials (`-P` properties, build settings, intent extras, URL queries) are
+/// masked in the argv an error carries. The command itself runs with the real values.
 public enum ToolRunner {
     /// Runs `family`, returning its output when it exits zero.
     ///
@@ -68,7 +71,9 @@ public enum ToolRunner {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
-        return MobileKitError.commandFailed(command: argv, exitCode: output.exitCode, output: text)
+        return MobileKitError.commandFailed(
+            command: SensitiveArguments.redact(argv), exitCode: output.exitCode,
+            output: SensitiveArguments.redact(output: text, of: argv))
     }
 
     /// Maps a SwiftyShell error to a ``MobileKitError``.
@@ -79,13 +84,13 @@ public enum ToolRunner {
         case .timeout(_, let duration, _):
             let components = duration.components
             return MobileKitError.timedOut(
-                operation: "`\(argv.joined(separator: " "))`",
+                operation: "`\(SensitiveArguments.redact(argv).joined(separator: " "))`",
                 seconds: Double(components.seconds) + Double(components.attoseconds) / 1e18
             )
         case .commandNotFound(let tool):
             return MobileKitError.toolNotFound(tool)
         default:
-            return error
+            return SensitiveArguments.redact(error, argv: argv)
         }
     }
 }

@@ -62,7 +62,7 @@ public struct FlutterBuilder: Sendable {
     ///   `.apk(mode: .release, flavor: "staging")` or `.ios(mode: .debug, simulator: true)`. A mode
     ///   left `nil` passes no mode flag, so Flutter's own default applies.
     public func build(_ target: FlutterBuildTarget, in directory: String) async throws -> BuildOutcome {
-        logger.info("flutter build", metadata: ["arguments": "\(target.arguments)"])
+        logger.info("flutter build", metadata: ["arguments": "\(SensitiveArguments.redact(target.arguments))"])
         let family = flutter(in: directory).build(target)
         let (log, duration) = try await runBuild(family, backend: .flutter, timeout: timeout)
         let artifacts = Self.builtArtifacts(in: log.stdout + "\n" + log.stderr, relativeTo: directory)
@@ -71,17 +71,36 @@ public struct FlutterBuilder: Sendable {
             diagnostics: artifacts.isEmpty ? ["flutter build reported no built artifact"] : [])
     }
 
-    /// Parses `✓ Built build/app/outputs/flutter-apk/app-release.apk (21.1MB)` lines.
+    /// Parses `✓ Built build/app/outputs/flutter-apk/app-release.apk (21.1MB)` lines, and
+    /// `✓ Built IPA to build/ios/ipa (22.1MB)`, which names the directory holding the IPA.
     static func builtArtifacts(in log: String, relativeTo directory: String) -> [BuildArtifact] {
         log.split(whereSeparator: \.isNewline).compactMap { line -> BuildArtifact? in
             guard let range = line.range(of: "Built ") else { return nil }
             var path = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
             if let size = path.range(of: " (", options: .backwards) { path = String(path[..<size.lowerBound]) }
             path = path.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let isExport = path.hasPrefix("IPA to ")
+            if isExport { path.removeFirst("IPA to ".count) }
             let absolute = path.hasPrefix("/") ? path : (directory as NSString).appendingPathComponent(path)
+            if isExport { return newestIPA(in: absolute).map { BuildArtifact(kind: .ipa, path: $0) } }
             return artifactKind(for: absolute).map { BuildArtifact(kind: $0, path: absolute) }
         }
     }
+}
+
+/// The most recently written `.ipa` in `directory`.
+private func newestIPA(in directory: String) -> String? {
+    ipaFiles(in: directory).max { ($0.value, $0.key) < ($1.value, $1.key) }?.key
+}
+
+/// The `.ipa` files in `directory` by path, with when each was last written.
+func ipaFiles(in directory: String) -> [String: Date] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+    let paths = names.filter { $0.hasSuffix(".ipa") }.map { (directory as NSString).appendingPathComponent($0) }
+    return Dictionary(
+        uniqueKeysWithValues: paths.map {
+            ($0, (try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate]) as? Date ?? .distantPast)
+        })
 }
 
 /// The artifact kind a path's extension implies.
@@ -257,9 +276,31 @@ public struct KMPBuilder: Sendable {
     public func buildFramework(module: String = "shared", task: String, in project: GradleProject) async throws -> BuildOutcome {
         var outcome = try await GradleBuilder(shell: shell, output: output, timeout: timeout)
             .run([GradleTask(task).qualified(module: module)], in: project, modules: [module])
-        outcome.artifacts += Self.frameworks(
-            inBuildDirectory: URL(fileURLWithPath: project.directory).appendingPathComponent(module).appendingPathComponent("build"))
+        let build = URL(fileURLWithPath: project.directory).appendingPathComponent(module).appendingPathComponent("build")
+        let frameworks = Self.frameworks(inBuildDirectory: build)
+        let linked = frameworks.filter { Self.isOutput($0.path, inBuildDirectory: build, of: task) }
+        if linked.isEmpty, frameworks.count > 1 {
+            outcome.diagnostics.append("Cannot tell which framework \(task) wrote; reporting all \(frameworks.count) in \(module)/build")
+        }
+        outcome.artifacts += linked.isEmpty ? frameworks : linked
         return outcome
+    }
+
+    /// Whether `task` writes the framework at `path`: `linkReleaseFrameworkIosArm64` writes
+    /// `bin/iosArm64/releaseFramework/`, and `assembleSharedReleaseXCFramework` writes `XCFrameworks/release/`. An
+    /// XCFramework task that names no build type writes both.
+    static func isOutput(_ path: String, inBuildDirectory build: URL, of task: String) -> Bool {
+        let parts = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+            .dropFirst(build.standardizedFileURL.pathComponents.count)
+        guard let root = parts.first, parts.count >= 3 else { return false }
+        let name = task.split(separator: ":").last.map(String.init) ?? task
+        let directories = Array(parts.dropFirst().dropLast())
+        if root == "bin" {
+            return directories.count == 2 && name == "link" + directories[1].capitalizedFirst + directories[0].capitalizedFirst
+        }
+        guard name.hasSuffix("XCFramework") else { return false }
+        let named = ["Debug", "Release"].filter { name.hasSuffix($0 + "XCFramework") }
+        return named.isEmpty || named.contains(directories[0].capitalizedFirst)
     }
 
     /// Kotlin/Native links into `build/bin/<target>/<build type>Framework`; XCFramework tasks

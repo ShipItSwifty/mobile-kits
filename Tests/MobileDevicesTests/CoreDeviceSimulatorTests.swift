@@ -106,7 +106,9 @@ struct CoreDeviceSimulatorTests {
                 continue
             }
         }
-        #expect((try #require(process)).processIdentifier > 0)
-        try await manager.terminate(bundleID: "com.apple.Preferences", on: udid)
+        let pid = try #require(process).processIdentifier
+        #expect(pid > 0)
+        // A simulator's process list has no executables, so an app there cannot be found by bundle id.
+        try await manager.terminate(pid: pid, on: udid)
     }
 }

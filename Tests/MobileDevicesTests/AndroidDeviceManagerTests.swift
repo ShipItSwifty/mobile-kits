@@ -2,6 +2,7 @@ import Foundation
 import MobileCore
 import SwiftyShell
 import Synchronization
+import TestCommons
 import Testing
 
 @testable import MobileDevices
@@ -102,7 +103,10 @@ struct AndroidEmulatorAttachedTests {
             }
             return ShellOutput(stdout: "1\n", stderr: "", exitCode: 0)
         }
-        let manager = AndroidEmulatorManager(shell: ShellContext(executor: executor))
+        let scratch = try TemporaryDirectory()
+        defer { try? scratch.remove() }
+        let manager = AndroidEmulatorManager(
+            shell: ShellContext(executor: executor), devices: nil, ports: EmulatorPorts(directory: scratch.url, isInUse: { _ in false }))
         #expect(try await manager.runningSerial(avd: "Pixel_7") == "emulator-5556")
         #expect(try await manager.runningSerial(avd: "Pixel_9") == nil)
         listCalls.withLock { $0 = 0 }
@@ -114,7 +118,7 @@ struct AndroidEmulatorAttachedTests {
         listCalls.withLock { $0 = 0 }
         let listing = AndroidDeviceManager.parseDevices(
             "List of devices attached\nemulator-5554 device transport_id:1\nemulator-5556 device transport_id:2\n")
-        #expect(try await manager.freeConsolePort(listing: listing) == 5558)
+        #expect(try await manager.reserveConsolePort(listing: listing).port == 5558)
         #expect(listCalls.withLock { $0 } == 0, "A supplied listing is reused, not fetched again")
     }
 

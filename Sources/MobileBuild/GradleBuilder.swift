@@ -63,7 +63,8 @@ public struct GradleBuilder: Sendable {
     }
 
     /// Runs `tasks` and reports their APKs, test APKs, and bundles, including cached outputs.
-    /// Variant tasks select matching metadata rather than unrelated outputs from earlier builds.
+    /// Variant tasks select matching metadata rather than unrelated outputs from earlier builds. A build-type or
+    /// flavor task (`assembleRelease` in a project with flavors) reports every variant it covers.
     ///
     /// - Parameter modules: Module directories relative to the project (`app`); every
     ///   first-level directory with `build/outputs` when empty.
@@ -83,12 +84,13 @@ public struct GradleBuilder: Sendable {
             fileURLWithPath: project.directory,
             relativeTo: URL(fileURLWithPath: shell.workingDirectory ?? FileManager.default.currentDirectoryPath, isDirectory: true)
         ).standardizedFileURL.path
-        let artifacts = Self.outputs(projectDirectory: directory, modules: modules, modifiedSince: started, tasks: tasks)
+        let (artifacts, diagnostics) = Self.outputs(
+            projectDirectory: directory, modules: modules, modifiedSince: started, tasks: tasks)
         let summary = GradleLogSummary.parse(stdout: log.stdout, stderr: log.stderr)
         logger.info("Gradle build finished", metadata: ["result": "\(summary.resultLine ?? "")", "artifacts": "\(artifacts.count)"])
         return BuildOutcome(
             backend: .gradle, artifacts: artifacts, warnings: summary.warningCount, resultLine: summary.resultLine,
-            durationSeconds: duration, output: log)
+            durationSeconds: duration, output: log, diagnostics: diagnostics)
     }
 
     /// `assemble<Flavor><Variant>` for `module`, optionally with its instrumentation APK.
@@ -124,45 +126,45 @@ public struct GradleBuilder: Sendable {
 
     // MARK: - Outputs
 
-    /// APKs listed in `output-metadata.json` and `.aab` files under each module's `build/outputs`.
+    /// APKs listed in `output-metadata.json` and `.aab` files under each module's `build/outputs`, with notes on
+    /// any that may not be this build's. Without `tasks`, everything written since `date`.
     static func outputs(
         projectDirectory: String, modules: [String], modifiedSince date: Date, tasks: [GradleTask] = []
-    ) -> [BuildArtifact] {
+    ) -> (artifacts: [BuildArtifact], diagnostics: [String]) {
         let fileManager = FileManager.default
         let root = URL(fileURLWithPath: projectDirectory)
         let moduleDirectories =
             modules.isEmpty
             ? ((try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []).sorted().map { root.appendingPathComponent($0) }
             : modules.map { root.appendingPathComponent($0.replacingOccurrences(of: ":", with: "/")) }
+        let selections = tasks.map(GradleOutputSelection.init(task:))
         var artifacts: [BuildArtifact] = []
+        var diagnostics: [String] = []
+        var matched = Set<Int>()
         for module in moduleDirectories {
-            let selection = GradleOutputSelection(tasks: tasks, module: module.path, root: root.path)
-            let outputs = module.appendingPathComponent("build/outputs")
-            guard let files = fileManager.enumerator(at: outputs, includingPropertiesForKeys: [.contentModificationDateKey]) else {
-                continue
-            }
-            for case let file as URL in files {
-                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                let fresh = (modified ?? .distantFuture) >= date.addingTimeInterval(-1)
-                let isMetadata = file.lastPathComponent == "output-metadata.json"
-                let metadata = isMetadata ? readMetadata(file) : nil
-                guard selection.includes(file, fresh: fresh, metadata: metadata) else { continue }
-                if isMetadata {
-                    let isTest = file.path.contains("/androidTest/")
-                    for apk in apkPaths(in: metadata, next: file) {
-                        artifacts.append(BuildArtifact(kind: isTest ? .testAPK : .apk, path: apk))
-                    }
-                } else if file.pathExtension == "aab" {
-                    artifacts.append(BuildArtifact(kind: .aab, path: file.path))
+            let outputs = GradleOutput.all(inModule: module, builtSince: date, diagnostics: &diagnostics)
+            if selections.isEmpty { artifacts += outputs.filter(\.fresh).flatMap(\.artifacts) }
+            for (index, selection) in selections.enumerated() {
+                if let path = selection.modulePath,
+                    root.appendingPathComponent(path).standardizedFileURL.path != module.standardizedFileURL.path
+                {
+                    continue
                 }
+                let selected = selection.select(from: outputs, diagnostics: &diagnostics)
+                // An Android library's assemble task writes an AAR, which is not an app artifact.
+                let isLibrary = fileManager.fileExists(atPath: module.appendingPathComponent("build/outputs/aar").path)
+                if !selected.isEmpty || isLibrary { matched.insert(index) }
+                artifacts += selected.flatMap(\.artifacts)
             }
         }
-        return Array(Set(artifacts)).sorted { ($0.kind.rawValue, $0.path) < ($1.kind.rawValue, $1.path) }
-    }
-
-    /// `elements[].outputFile`, resolved next to the metadata file.
-    static func apkPaths(fromMetadata url: URL) -> [String] {
-        apkPaths(in: readMetadata(url), next: url)
+        for (index, selection) in selections.enumerated() where !matched.contains(index) && !selection.variant.isEmpty {
+            diagnostics.append("No output of \(selection.task.name) was found")
+        }
+        // Grouped by kind, and otherwise in the order found, which puts the newest of several candidates first.
+        var seen = Set<BuildArtifact>()
+        let unique = artifacts.filter { seen.insert($0).inserted }
+        let ordered = unique.enumerated().sorted { ($0.element.kind.rawValue, $0.offset) < ($1.element.kind.rawValue, $1.offset) }
+        return (ordered.map(\.element), diagnostics)
     }
 
     /// `elements[].outputFile` from already-parsed metadata, resolved next to `url`.

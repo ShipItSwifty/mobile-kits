@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="sample.DataTest" tests="5" skipped="0" failures="2" errors="0" timestamp="2026-12-24T07:34:18.761Z" hostname="localhost" time="0.053">
+  <properties/>
+  <testcase name="row" classname="sample.DataTest" time="0.008">
+    <failure message="org.opentest4j.AssertionFailedError: row 0 ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: row 0 ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:232)
+	at sample.DataTest.lambda$rows$0(DataTest.java:20)
+</failure>
+  </testcase>
+  <testcase name="row" classname="sample.DataTest" time="0.0"/>
+  <testcase name="check" classname="sample.DataTest" time="0.007">
+    <failure message="org.opentest4j.AssertionFailedError: value 1 is rejected ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: value 1 is rejected ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:232)
+	at sample.DataTest.positive(DataTest.java:15)
+</failure>
+  </testcase>
+  <testcase name="check" classname="sample.DataTest" time="0.001"/>
+  <testcase name="check" classname="sample.DataTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

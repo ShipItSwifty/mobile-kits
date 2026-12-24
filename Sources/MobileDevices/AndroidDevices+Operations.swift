@@ -91,7 +91,8 @@ extension AndroidDeviceManager {
     /// `am start -a android.intent.action.VIEW -d <url>`: opens a URL or deep link.
     public func openURL(_ url: String, on serial: String) async throws {
         logger.info("Opening URL", metadata: ["serial": "\(serial)"])
-        try await ToolRunner.run(adb(serial).amStartActivity(.view(url: url)), timeout: .seconds(30))
+        try await startActivity(.view(url: url), on: serial, timeout: .seconds(30))
+        logger.info("Opened URL", metadata: ["serial": "\(serial)"])
     }
 
     // MARK: - Port forwarding
@@ -170,11 +171,9 @@ extension AndroidDeviceManager {
             process = try await command.spawn(captureOutput: true, teardown: .interruptThenTerminate)
         } catch {
             await recordings.cancel(serial: serial)
-            logger.error("Screen recording failed to start", metadata: ["serial": "\(serial)", "error": "\(error)"])
-            if let error = error as? ShellError {
-                throw ToolRunner.map(error, argv: ["adb"] + command.command().arguments)
-            }
-            throw error
+            let mapped = (error as? ShellError).map { ToolRunner.map($0, argv: ["adb"] + command.command().arguments) } ?? error
+            logger.error("Screen recording failed to start", metadata: ["serial": "\(serial)", "error": "\(mapped)"])
+            throw mapped
         }
         do {
             // A cold emulator can need seconds to initialize the encoder. SIGINT before that
