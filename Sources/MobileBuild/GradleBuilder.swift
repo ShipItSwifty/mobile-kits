@@ -160,7 +160,11 @@ public struct GradleBuilder: Sendable {
         for (index, selection) in selections.enumerated() where !matched.contains(index) && !selection.variant.isEmpty {
             diagnostics.append("No output of \(selection.task.name) was found")
         }
-        return (Array(Set(artifacts)).sorted { ($0.kind.rawValue, $0.path) < ($1.kind.rawValue, $1.path) }, diagnostics)
+        // Grouped by kind, and otherwise in the order found, which puts the newest of several candidates first.
+        var seen = Set<BuildArtifact>()
+        let unique = artifacts.filter { seen.insert($0).inserted }
+        let ordered = unique.enumerated().sorted { ($0.element.kind.rawValue, $0.offset) < ($1.element.kind.rawValue, $1.offset) }
+        return (ordered.map(\.element), diagnostics)
     }
 
     /// `elements[].outputFile` from already-parsed metadata, resolved next to `url`.

@@ -47,7 +47,7 @@ struct BuildArtifactAccuracyTests {
         #expect(found.diagnostics.isEmpty)
     }
 
-    @Test("When an up-to-date build wrote no bundle, the newest one is reported with a note")
+    @Test("When an up-to-date build wrote none of several bundles, all are reported, newest first, with a note")
     func upToDateBundles() throws {
         let scratch = try TemporaryDirectory()
         defer { try? scratch.remove() }
@@ -55,7 +55,7 @@ struct BuildArtifactAccuracyTests {
         try write(directory.appendingPathComponent(Self.bundles[0]), modified: Self.yesterday)
         try write(directory.appendingPathComponent(Self.bundles[1]), modified: Self.yesterday.addingTimeInterval(60))
         let found = outputs(scratch.url, ":app:bundleRelease")
-        #expect(found.names == [Self.bundles[1]])
+        #expect(found.names == [Self.bundles[1], Self.bundles[0]])
         #expect(found.diagnostics.count == 1)
     }
 

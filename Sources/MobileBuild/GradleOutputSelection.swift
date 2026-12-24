@@ -29,8 +29,9 @@ struct GradleOutput {
         return name
     }
 
-    /// Every output of `module`. In a directory holding several bundles only current ones are returned: AGP
-    /// does not remove a bundle whose name, such as one with the version in it, has changed since.
+    /// Every output of `module`. In a directory holding several bundles only the ones this build wrote are
+    /// returned: AGP does not remove a bundle whose name, such as one with the version in it, has changed since.
+    /// When this build wrote none, nothing says which is current, so all are returned, newest first.
     static func all(inModule module: URL, builtSince date: Date, diagnostics: inout [String]) -> [GradleOutput] {
         let outputs = module.appendingPathComponent("build/outputs")
         guard let files = FileManager.default.enumerator(at: outputs, includingPropertiesForKeys: [.contentModificationDateKey]) else {
@@ -54,15 +55,18 @@ struct GradleOutput {
                 bundles[file.deletingLastPathComponent().path, default: []].append(output)
             }
         }
+        // The file system lists files in no particular order.
+        results.sort { ($0.paths.first ?? "") < ($1.paths.first ?? "") }
         for (directory, found) in bundles.sorted(by: { $0.key < $1.key }) {
             let fresh = found.filter(\.fresh)
             if found.count == 1 || !fresh.isEmpty {
-                results += found.count == 1 ? found : fresh
-            } else if let newest = found.max(by: { ($0.modified, $0.paths[0]) < ($1.modified, $1.paths[0]) }) {
-                results.append(newest)
+                results += found.count == 1 ? found : fresh.sorted { $0.paths[0] < $1.paths[0] }
+            } else {
+                let newestFirst = found.sorted { ($0.modified, $0.paths[0]) > ($1.modified, $1.paths[0]) }
+                results += newestFirst
                 diagnostics.append(
-                    "\(directory) holds \(found.count) bundles and this build wrote none of them; reporting the newest, "
-                        + (newest.paths[0] as NSString).lastPathComponent)
+                    "\(directory) holds \(found.count) bundles and this build wrote none of them; reporting all, newest first: "
+                        + newestFirst.map { ($0.paths[0] as NSString).lastPathComponent }.joined(separator: ", "))
             }
         }
         return results
